@@ -347,13 +347,15 @@ CI must pass lint, type-check, unit, integration tests and security scans before
 
 ```bash
 pnpm install
-docker compose -f infra/docker/docker-compose.dev.yml up -d   # postgres, redis, rabbitmq, minio, clamav
-pnpm db:migrate && pnpm db:seed          # seeds two demo schools, roles, WAEC grading scheme
+docker compose -f infra/docker/docker-compose.dev.yml up -d   # requires Docker Desktop
 pnpm dev                                  # runs web + core-api + ingestion-service
-cd services/extraction-service && uvicorn app.main:app --reload
+cd services/extraction-service
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -e .
+.\.venv\Scripts\python -m uvicorn app.main:app --reload
 ```
 
-Seed data must include **two schools** so tenant-isolation can always be tested locally.
+The initial scaffold exposes health endpoints only; feature modules, database migrations, and seed scripts are not implemented yet. When added, seed data must include **two schools** so tenant-isolation can always be tested locally.
 
 ---
 

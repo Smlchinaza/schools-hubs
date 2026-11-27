@@ -1,0 +1,8 @@
+pyproject.toml
+app/__init__.py
+app/main.py
+schools_hubs_extraction_service.egg-info/PKG-INFO
+schools_hubs_extraction_service.egg-info/SOURCES.txt
+schools_hubs_extraction_service.egg-info/dependency_links.txt
+schools_hubs_extraction_service.egg-info/requires.txt
+schools_hubs_extraction_service.egg-info/top_level.txt
