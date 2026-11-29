@@ -13,7 +13,7 @@ import { TenantContextService } from "../tenant/tenant-context.service";
 export class TenantContextInterceptor implements NestInterceptor {
   constructor(private readonly tenantContext: TenantContextService) {}
 
-  intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
+  intercept<T>(context: ExecutionContext, next: CallHandler<T>): Observable<T> {
     const request = context.switchToHttp().getRequest<{
       principal?: AuthPrincipal;
       headers: Record<string, string | string[] | undefined>;

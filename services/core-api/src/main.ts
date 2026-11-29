@@ -11,6 +11,7 @@ import { RolesGuard } from "./auth/roles.guard";
 import { TenantContextInterceptor } from "./common/tenant-context.interceptor";
 import { AcademicController } from "./academic/academic.controller";
 import { ImportsController } from "./people/imports.controller";
+import { PeopleController } from "./people/people.controller";
 import { PrismaService } from "./prisma/prisma.service";
 import { SchoolController } from "./tenant/school.controller";
 import { TenantContextService } from "./tenant/tenant-context.service";
@@ -30,6 +31,7 @@ class HealthController {
     SchoolController,
     AcademicController,
     ImportsController,
+    PeopleController,
   ],
   providers: [
     PrismaService,

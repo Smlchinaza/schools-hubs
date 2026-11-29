@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { NotFoundException } from "@nestjs/common";
+import type { AuthPrincipal } from "../src/auth/auth.types";
+import { AcademicController } from "../src/academic/academic.controller";
+import type { TenantContextService } from "../src/tenant/tenant-context.service";
+
+const principal: AuthPrincipal = {
+  sub: "20000000-0000-4000-8000-000000000002",
+  schoolId: "10000000-0000-4000-8000-000000000001",
+  role: "SCHOOL_ADMIN",
+  email: "admin@example.test",
+};
+
+test("subject creation normalizes codes and records the tenant audit event", async () => {
+  let createdData: Record<string, unknown> | undefined;
+  let auditAction = "";
+  const db = {
+    subject: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        createdData = data;
+        return { id: "subject-1", ...data };
+      },
+    },
+    auditLog: {
+      create: async ({ data }: { data: { action: string } }) => {
+        auditAction = data.action;
+        return {};
+      },
+    },
+  };
+  const tenantContext = {
+    get client() {
+      return db;
+    },
+  } as unknown as TenantContextService;
+  const controller = new AcademicController(tenantContext);
+
+  const subject = await controller.createSubject(
+    { name: "Mathematics", code: "math" },
+    { principal },
+  );
+
+  assert.equal(subject.code, "MATH");
+  assert.deepEqual(createdData, {
+    schoolId: principal.schoolId,
+    name: "Mathematics",
+    code: "MATH",
+  });
+  assert.equal(auditAction, "academic.subject.created");
+});
+
+test("teacher assignment creation verifies references and audits the term scope", async () => {
+  let createdData: Record<string, unknown> | undefined;
+  let auditMetadata: Record<string, unknown> | undefined;
+  const db = {
+    teacher: { findFirst: async () => ({ id: "teacher-1" }) },
+    subject: { findFirst: async () => ({ id: "subject-1" }) },
+    classArm: { findFirst: async () => ({ id: "arm-1" }) },
+    academicTerm: { findFirst: async () => ({ id: "term-1" }) },
+    teacherAssignment: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        createdData = data;
+        return { id: "assignment-1", ...data };
+      },
+    },
+    auditLog: {
+      create: async ({ data }: { data: { metadata: Record<string, unknown> } }) => {
+        auditMetadata = data.metadata;
+        return {};
+      },
+    },
+  };
+  const tenantContext = {
+    get client() {
+      return db;
+    },
+  } as unknown as TenantContextService;
+  const controller = new AcademicController(tenantContext);
+  const ids = {
+    teacherId: "20000000-0000-4000-8000-000000000010",
+    subjectId: "30000000-0000-4000-8000-000000000010",
+    classArmId: "40000000-0000-4000-8000-000000000010",
+    termId: "50000000-0000-4000-8000-000000000010",
+  };
+
+  const assignment = await controller.createTeacherAssignment(ids, { principal });
+
+  assert.equal(assignment.termId, ids.termId);
+  assert.deepEqual(createdData, { schoolId: principal.schoolId, ...ids });
+  assert.deepEqual(auditMetadata, {
+    assignmentId: "assignment-1",
+    ...ids,
+  });
+});
+
+test("teacher assignment creation rejects an unavailable reference", async () => {
+  let created = false;
+  const db = {
+    teacher: { findFirst: async () => ({ id: "teacher-1" }) },
+    subject: { findFirst: async () => ({ id: "subject-1" }) },
+    classArm: { findFirst: async () => null },
+    academicTerm: { findFirst: async () => ({ id: "term-1" }) },
+    teacherAssignment: {
+      create: async () => {
+        created = true;
+        return {};
+      },
+    },
+    auditLog: { create: async () => ({}) },
+  };
+  const tenantContext = {
+    get client() {
+      return db;
+    },
+  } as unknown as TenantContextService;
+  const controller = new AcademicController(tenantContext);
+
+  await assert.rejects(
+    controller.createTeacherAssignment(
+      {
+        teacherId: "20000000-0000-4000-8000-000000000010",
+        subjectId: "30000000-0000-4000-8000-000000000010",
+        classArmId: "40000000-0000-4000-8000-000000000010",
+        termId: "50000000-0000-4000-8000-000000000010",
+      },
+      { principal },
+    ),
+    NotFoundException,
+  );
+  assert.equal(created, false);
+});

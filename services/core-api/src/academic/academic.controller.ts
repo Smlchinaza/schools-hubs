@@ -6,6 +6,7 @@ import {
   NotFoundException,
   Param,
   Post,
+  Query,
   Req,
   UnprocessableEntityException,
   UseGuards,
@@ -40,6 +41,24 @@ const classSchema = z.object({
 
 const armSchema = z.object({
   name: z.string().trim().min(1).max(50),
+});
+
+const subjectSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  code: z
+    .string()
+    .trim()
+    .min(1)
+    .max(20)
+    .transform((value) => value.toUpperCase())
+    .optional(),
+});
+
+const teacherAssignmentSchema = z.object({
+  teacherId: z.uuid(),
+  subjectId: z.uuid(),
+  classArmId: z.uuid(),
+  termId: z.uuid(),
 });
 
 function parseBody<T extends z.ZodType>(
@@ -248,6 +267,151 @@ export class AcademicController {
         throw new ConflictException({
           code: "CLASS_ARM_ALREADY_EXISTS",
           message: "An arm with this name already exists in the class.",
+        });
+      }
+      throw error;
+    }
+  }
+
+  @Get("subjects")
+  async listSubjects() {
+    return this.tenantContext.client.subject.findMany({
+      where: { deletedAt: null },
+      orderBy: { name: "asc" },
+    });
+  }
+
+  @Post("subjects")
+  async createSubject(
+    @Body() body: unknown,
+    @Req() request: { principal: AuthPrincipal },
+  ) {
+    const data = parseBody(subjectSchema, body);
+    const schoolId = request.principal.schoolId!;
+    const db = this.tenantContext.client;
+    try {
+      const subject = await db.subject.create({
+        data: { schoolId, ...data },
+      });
+      await db.auditLog.create({
+        data: {
+          schoolId,
+          actorId: request.principal.sub,
+          action: "academic.subject.created",
+          metadata: {
+            subjectId: subject.id,
+            name: subject.name,
+            code: subject.code,
+          },
+        },
+      });
+      return subject;
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictException({
+          code: "SUBJECT_ALREADY_EXISTS",
+          message: "A subject with this name or code already exists.",
+        });
+      }
+      throw error;
+    }
+  }
+
+  @Get("teacher-assignments")
+  async listTeacherAssignments(@Query("termId") termId?: string) {
+    let termFilter: { termId?: string } = {};
+    if (termId !== undefined) {
+      const parsedTermId = z.uuid().safeParse(termId);
+      if (!parsedTermId.success) {
+        throw new UnprocessableEntityException({
+          code: "VALIDATION_ERROR",
+          message: "termId must be a UUID.",
+        });
+      }
+      termFilter = { termId: parsedTermId.data };
+    }
+    return this.tenantContext.client.teacherAssignment.findMany({
+      where: { deletedAt: null, ...termFilter },
+      include: {
+        teacher: { select: { id: true, name: true, email: true } },
+        subject: { select: { id: true, name: true, code: true } },
+        classArm: {
+          select: {
+            id: true,
+            name: true,
+            schoolClass: { select: { id: true, name: true } },
+          },
+        },
+        term: {
+          select: {
+            id: true,
+            name: true,
+            sequence: true,
+            session: { select: { id: true, name: true } },
+          },
+        },
+      },
+      orderBy: [{ termId: "asc" }, { classArmId: "asc" }, { subjectId: "asc" }],
+    });
+  }
+
+  @Post("teacher-assignments")
+  async createTeacherAssignment(
+    @Body() body: unknown,
+    @Req() request: { principal: AuthPrincipal },
+  ) {
+    const data = parseBody(teacherAssignmentSchema, body);
+    const schoolId = request.principal.schoolId!;
+    const db = this.tenantContext.client;
+    const [teacher, subject, classArm, term] = await Promise.all([
+      db.teacher.findFirst({
+        where: { id: data.teacherId, deletedAt: null },
+        select: { id: true },
+      }),
+      db.subject.findFirst({
+        where: { id: data.subjectId, deletedAt: null },
+        select: { id: true },
+      }),
+      db.classArm.findFirst({
+        where: { id: data.classArmId, deletedAt: null },
+        select: { id: true },
+      }),
+      db.academicTerm.findFirst({
+        where: { id: data.termId, deletedAt: null },
+        select: { id: true },
+      }),
+    ]);
+    if (!teacher || !subject || !classArm || !term) {
+      throw new NotFoundException({
+        code: "ASSIGNMENT_REFERENCE_NOT_FOUND",
+        message: "One or more assignment references were not found.",
+      });
+    }
+
+    try {
+      const assignment = await db.teacherAssignment.create({
+        data: { schoolId, ...data },
+      });
+      await db.auditLog.create({
+        data: {
+          schoolId,
+          actorId: request.principal.sub,
+          action: "academic.teacher_assignment.created",
+          metadata: {
+            assignmentId: assignment.id,
+            teacherId: assignment.teacherId,
+            subjectId: assignment.subjectId,
+            classArmId: assignment.classArmId,
+            termId: assignment.termId,
+          },
+        },
+      });
+      return assignment;
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictException({
+          code: "TEACHER_ASSIGNMENT_ALREADY_EXISTS",
+          message: "This teacher is already assigned to this subject, class, and term.",
         });
       }
       throw error;

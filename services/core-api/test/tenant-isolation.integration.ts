@@ -24,6 +24,7 @@ const SCHOOL_B_ADMIN_ID = "20000000-0000-4000-8000-000000000003";
 const prisma = new PrismaService();
 const tenantContext = new TenantContextService(prisma);
 const interceptor = new TenantContextInterceptor(tenantContext);
+let assignmentFixtureIds: { schoolA: string; schoolB: string };
 
 function createRequestContext(principal?: AuthPrincipal): ExecutionContext {
   const request = { headers: {}, principal };
@@ -37,13 +38,125 @@ function createRequestContext(principal?: AuthPrincipal): ExecutionContext {
 }
 
 async function listUsersAs(principal: AuthPrincipal) {
-  const next: CallHandler = {
+  const next: CallHandler<
+    Array<{ id: string; email: string; schoolId: string | null }>
+  > = {
     handle: () =>
       defer(() =>
         from(
           tenantContext.client.user.findMany({
             select: { id: true, email: true, schoolId: true },
             orderBy: { email: "asc" },
+          }),
+        ),
+      ),
+  };
+  return lastValueFrom(interceptor.intercept(createRequestContext(principal), next));
+}
+
+async function seedAssignmentFixture(
+  schoolId: string,
+  adminId: string,
+  suffix: string,
+) {
+  return tenantContext.run(schoolId, adminId, async (tx) => {
+    const session = await tx.academicSession.upsert({
+      where: { schoolId_name: { schoolId, name: `RLS Session ${suffix}` } },
+      update: {},
+      create: {
+        schoolId,
+        name: `RLS Session ${suffix}`,
+        startDate: new Date("2026-09-01T00:00:00.000Z"),
+        endDate: new Date("2027-07-31T00:00:00.000Z"),
+      },
+    });
+    const term = await tx.academicTerm.upsert({
+      where: {
+        schoolId_sessionId_sequence: { schoolId, sessionId: session.id, sequence: 1 },
+      },
+      update: {},
+      create: {
+        schoolId,
+        sessionId: session.id,
+        name: "First",
+        sequence: 1,
+      },
+    });
+    const schoolClass = await tx.schoolClass.upsert({
+      where: { schoolId_name: { schoolId, name: `RLS Class ${suffix}` } },
+      update: {},
+      create: { schoolId, name: `RLS Class ${suffix}` },
+    });
+    const classArm = await tx.classArm.upsert({
+      where: {
+        schoolId_classId_name: {
+          schoolId,
+          classId: schoolClass.id,
+          name: "A",
+        },
+      },
+      update: {},
+      create: { schoolId, classId: schoolClass.id, name: "A" },
+    });
+    const teacher = await tx.teacher.upsert({
+      where: {
+        schoolId_email: {
+          schoolId,
+          email: `rls-teacher-${suffix.toLowerCase()}@example.test`,
+        },
+      },
+      update: {},
+      create: {
+        schoolId,
+        name: `RLS Teacher ${suffix}`,
+        email: `rls-teacher-${suffix.toLowerCase()}@example.test`,
+      },
+    });
+    const subject = await tx.subject.upsert({
+      where: { schoolId_name: { schoolId, name: `RLS Subject ${suffix}` } },
+      update: {},
+      create: { schoolId, name: `RLS Subject ${suffix}` },
+    });
+    const assignment = await tx.teacherAssignment.upsert({
+      where: {
+        schoolId_teacherId_subjectId_classArmId_termId: {
+          schoolId,
+          teacherId: teacher.id,
+          subjectId: subject.id,
+          classArmId: classArm.id,
+          termId: term.id,
+        },
+      },
+      update: {},
+      create: {
+        schoolId,
+        teacherId: teacher.id,
+        subjectId: subject.id,
+        classArmId: classArm.id,
+        termId: term.id,
+      },
+    });
+    return assignment.id;
+  });
+}
+
+async function listAssignmentsAs(
+  principal: AuthPrincipal,
+  assignmentIds: string[],
+) {
+  const next: CallHandler<
+    Array<{ id: string; schoolId: string; subject: { name: string } }>
+  > = {
+    handle: () =>
+      defer(() =>
+        from(
+          tenantContext.client.teacherAssignment.findMany({
+            where: { id: { in: assignmentIds } },
+            select: {
+              id: true,
+              schoolId: true,
+              subject: { select: { name: true } },
+            },
           }),
         ),
       ),
@@ -66,6 +179,14 @@ before(async () => {
     false,
     "Tenant-isolation tests require a non-superuser database role that does not bypass RLS",
   );
+  const [schoolA, schoolB] = await Promise.all([
+    seedAssignmentFixture(SCHOOL_A_ID, SCHOOL_A_ADMIN_ID, "A"),
+    seedAssignmentFixture(SCHOOL_B_ID, SCHOOL_B_ADMIN_ID, "B"),
+  ]);
+  assignmentFixtureIds = {
+    schoolA,
+    schoolB,
+  };
 });
 
 after(async () => {
@@ -96,4 +217,41 @@ test("authenticated requests see only their own school's users", async () => {
     ["admin@bluecrest.local"],
   );
   assert.ok(schoolBUsers.every((user) => user.schoolId === SCHOOL_B_ID));
+});
+
+test("teacher assignments and related subjects stay isolated by school", async () => {
+  const assignmentIds = [
+    assignmentFixtureIds.schoolA,
+    assignmentFixtureIds.schoolB,
+  ];
+
+  const schoolAResults = await listAssignmentsAs(
+    {
+      sub: SCHOOL_A_ADMIN_ID,
+      schoolId: SCHOOL_A_ID,
+      role: "SCHOOL_ADMIN",
+      email: "admin@greenfield.local",
+    },
+    assignmentIds,
+  );
+  assert.deepEqual(
+    schoolAResults.map((assignment) => assignment.subject.name),
+    ["RLS Subject A"],
+  );
+  assert.ok(schoolAResults.every((assignment) => assignment.schoolId === SCHOOL_A_ID));
+
+  const schoolBResults = await listAssignmentsAs(
+    {
+      sub: SCHOOL_B_ADMIN_ID,
+      schoolId: SCHOOL_B_ID,
+      role: "SCHOOL_ADMIN",
+      email: "admin@bluecrest.local",
+    },
+    assignmentIds,
+  );
+  assert.deepEqual(
+    schoolBResults.map((assignment) => assignment.subject.name),
+    ["RLS Subject B"],
+  );
+  assert.ok(schoolBResults.every((assignment) => assignment.schoolId === SCHOOL_B_ID));
 });

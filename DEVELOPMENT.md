@@ -378,12 +378,17 @@ The core API provides school-admin-only endpoints for academic sessions, their t
 - `POST /api/v1/academic/sessions/:sessionId/terms`
 - `GET/POST /api/v1/academic/classes`
 - `POST /api/v1/academic/classes/:classId/arms`
+- `GET/POST /api/v1/academic/subjects`
+- `GET/POST /api/v1/academic/teacher-assignments`
+- `GET /api/v1/people/teachers`
 - `POST /api/v1/imports/students`
 - `POST /api/v1/imports/teachers`
 
 Create a session, its terms, classes, and arms before importing students. Import endpoints accept JSON with a `csv` string (maximum 1 MB, 5,000 data rows). Student CSV headers are `admission_number,name,session,class,arm`; each row creates a student and an enrollment for the named session/class/arm. Teacher CSV headers are `name,email`; an optional `phone` column is supported. Teacher imports create school-scoped directory profiles, not login accounts.
 
 The importer reports valid rows imported and per-row errors (CSV line numbers include the header). Valid rows are retained when other rows fail validation. Duplicate admission numbers and teacher emails are rejected; names for sessions/classes/arms and session/class/arm references are matched case-insensitively. All new academic and people tables use RLS and tenant-consistent foreign keys. Apply this feature's forward migration with `pnpm db:migrate` from `services/core-api`.
+
+Subjects are school-scoped and may have an optional code. Assignments are scoped to one teacher, subject, class arm, and term; create the teacher profile through CSV import first. Assignment references are revalidated in the authenticated tenant context, and duplicate assignments are rejected. `GET /api/v1/academic/teacher-assignments` optionally accepts `termId` to filter results. Teacher profiles remain directory records and are not yet linked to login accounts.
 
 ---
 

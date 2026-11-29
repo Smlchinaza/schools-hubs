@@ -38,6 +38,8 @@ model School {
   students           Student[]
   teachers           Teacher[]
   enrollments        Enrollment[]
+  subjects           Subject[]
+  teacherAssignments TeacherAssignment[]
 
   @@map("schools")
 }
@@ -109,17 +111,18 @@ model AcademicSession {
 }
 
 model AcademicTerm {
-  id        String          @id @default(uuid()) @db.Uuid
-  schoolId  String          @map("school_id") @db.Uuid
-  sessionId String          @map("session_id") @db.Uuid
-  name      String
-  sequence  Int
-  startDate DateTime?       @map("start_date") @db.Date
-  endDate   DateTime?       @map("end_date") @db.Date
-  deletedAt DateTime?       @map("deleted_at") @db.Timestamptz(6)
-  createdAt DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
-  session   AcademicSession @relation(fields: [schoolId, sessionId], references: [schoolId, id], onDelete: Cascade)
+  id                 String              @id @default(uuid()) @db.Uuid
+  schoolId           String              @map("school_id") @db.Uuid
+  sessionId          String              @map("session_id") @db.Uuid
+  name               String
+  sequence           Int
+  startDate          DateTime?           @map("start_date") @db.Date
+  endDate            DateTime?           @map("end_date") @db.Date
+  deletedAt          DateTime?           @map("deleted_at") @db.Timestamptz(6)
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  session            AcademicSession     @relation(fields: [schoolId, sessionId], references: [schoolId, id], onDelete: Cascade)
+  teacherAssignments TeacherAssignment[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, sessionId, sequence])
@@ -144,15 +147,16 @@ model SchoolClass {
 }
 
 model ClassArm {
-  id          String       @id @default(uuid()) @db.Uuid
-  schoolId    String       @map("school_id") @db.Uuid
-  classId     String       @map("class_id") @db.Uuid
-  name        String
-  deletedAt   DateTime?    @map("deleted_at") @db.Timestamptz(6)
-  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
-  schoolClass SchoolClass  @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
-  enrollments Enrollment[]
+  id                 String              @id @default(uuid()) @db.Uuid
+  schoolId           String              @map("school_id") @db.Uuid
+  classId            String              @map("class_id") @db.Uuid
+  name               String
+  deletedAt          DateTime?           @map("deleted_at") @db.Timestamptz(6)
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  schoolClass        SchoolClass         @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
+  enrollments        Enrollment[]
+  teacherAssignments TeacherAssignment[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, classId, name])
@@ -178,20 +182,39 @@ model Student {
 }
 
 model Teacher {
-  id        String    @id @default(uuid()) @db.Uuid
-  schoolId  String    @map("school_id") @db.Uuid
-  name      String
-  email     String
-  phone     String?
-  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
-  school    School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  id          String              @id @default(uuid()) @db.Uuid
+  schoolId    String              @map("school_id") @db.Uuid
+  name        String
+  email       String
+  phone       String?
+  deletedAt   DateTime?           @map("deleted_at") @db.Timestamptz(6)
+  createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  school      School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  assignments TeacherAssignment[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, email])
   @@index([schoolId])
   @@map("teachers")
+}
+
+model Subject {
+  id          String              @id @default(uuid()) @db.Uuid
+  schoolId    String              @map("school_id") @db.Uuid
+  name        String
+  code        String?
+  deletedAt   DateTime?           @map("deleted_at") @db.Timestamptz(6)
+  createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  school      School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  assignments TeacherAssignment[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, name])
+  @@unique([schoolId, code])
+  @@index([schoolId])
+  @@map("subjects")
 }
 
 model Enrollment {
@@ -211,4 +234,27 @@ model Enrollment {
   @@unique([schoolId, studentId, sessionId])
   @@index([schoolId, classArmId, sessionId])
   @@map("enrollments")
+}
+
+model TeacherAssignment {
+  id         String       @id @default(uuid()) @db.Uuid
+  schoolId   String       @map("school_id") @db.Uuid
+  teacherId  String       @map("teacher_id") @db.Uuid
+  subjectId  String       @map("subject_id") @db.Uuid
+  classArmId String       @map("class_arm_id") @db.Uuid
+  termId     String       @map("term_id") @db.Uuid
+  deletedAt  DateTime?    @map("deleted_at") @db.Timestamptz(6)
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  school     School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  teacher    Teacher      @relation(fields: [schoolId, teacherId], references: [schoolId, id], onDelete: Restrict)
+  subject    Subject      @relation(fields: [schoolId, subjectId], references: [schoolId, id], onDelete: Restrict)
+  classArm   ClassArm     @relation(fields: [schoolId, classArmId], references: [schoolId, id], onDelete: Restrict)
+  term       AcademicTerm @relation(fields: [schoolId, termId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, teacherId, subjectId, classArmId, termId], map: "teacher_assignments_scope_key")
+  @@index([schoolId, termId, classArmId])
+  @@index([schoolId, teacherId])
+  @@map("teacher_assignments")
 }
