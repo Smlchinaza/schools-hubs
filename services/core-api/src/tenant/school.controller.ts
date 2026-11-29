@@ -35,49 +35,48 @@ export class SchoolController {
     }
 
     const passwordHash = await argon2.hash(parsed.data.adminPassword);
-    return this.tenantContext.runPlatformAdmin(async (tx) => {
-      const existing = await tx.user.findUnique({
-        where: { email: parsed.data.adminEmail },
-      });
-      if (existing) {
-        throw new UnprocessableEntityException({
-          code: "EMAIL_IN_USE",
-          message: "An account with this email already exists.",
-        });
-      }
-
-      const school = await tx.school.create({
-        data: {
-          name: parsed.data.name,
-          state: parsed.data.state,
-          subscriptionStatus: "TRIAL",
-        },
-      });
-      const admin = await tx.user.create({
-        data: {
-          schoolId: school.id,
-          name: parsed.data.adminName,
-          email: parsed.data.adminEmail,
-          passwordHash,
-          role: "SCHOOL_ADMIN",
-        },
-        select: {
-          id: true,
-          schoolId: true,
-          name: true,
-          email: true,
-          role: true,
-        },
-      });
-      await tx.auditLog.create({
-        data: {
-          schoolId: school.id,
-          actorId: request.principal.sub,
-          action: "school.onboarded",
-          metadata: { schoolName: school.name },
-        },
-      });
-      return { school, admin };
+    const db = this.tenantContext.client;
+    const existing = await db.user.findUnique({
+      where: { email: parsed.data.adminEmail },
     });
+    if (existing) {
+      throw new UnprocessableEntityException({
+        code: "EMAIL_IN_USE",
+        message: "An account with this email already exists.",
+      });
+    }
+
+    const school = await db.school.create({
+      data: {
+        name: parsed.data.name,
+        state: parsed.data.state,
+        subscriptionStatus: "TRIAL",
+      },
+    });
+    const admin = await db.user.create({
+      data: {
+        schoolId: school.id,
+        name: parsed.data.adminName,
+        email: parsed.data.adminEmail,
+        passwordHash,
+        role: "SCHOOL_ADMIN",
+      },
+      select: {
+        id: true,
+        schoolId: true,
+        name: true,
+        email: true,
+        role: true,
+      },
+    });
+    await db.auditLog.create({
+      data: {
+        schoolId: school.id,
+        actorId: request.principal.sub,
+        action: "school.onboarded",
+        metadata: { schoolName: school.name },
+      },
+    });
+    return { school, admin };
   }
 }

@@ -1,8 +1,9 @@
 import { Injectable, UnauthorizedException } from "@nestjs/common";
+import { Prisma, User } from "@prisma/client";
 import argon2 from "argon2";
 import { createHash, randomUUID } from "node:crypto";
-import { SignJWT, jwtVerify } from "jose";
-import { PrismaService } from "../prisma/prisma.service";
+import { jwtVerify, SignJWT } from "jose";
+import { TenantContextService } from "../tenant/tenant-context.service";
 
 type LoginInput = {
   email: string;
@@ -12,7 +13,7 @@ type LoginInput = {
 
 @Injectable()
 export class AuthService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly tenantContext: TenantContextService) {}
 
   private accessSecret() {
     return process.env.JWT_ACCESS_SECRET ?? "local-development-access-secret";
@@ -27,98 +28,126 @@ export class AuthService {
   }
 
   async login(input: LoginInput) {
-    const user = await this.prisma.user.findUnique({
-      where: { email: input.email.toLowerCase() },
-    });
-    if (!user || !user.isActive || user.deletedAt) {
-      throw new UnauthorizedException("Invalid credentials");
-    }
+    return this.tenantContext.runEmailLookup(
+      input.email.toLowerCase(),
+      async (tx) => {
+        const user = await tx.user.findUnique({
+          where: { email: input.email.toLowerCase() },
+        });
+        if (!user || !user.isActive || user.deletedAt) {
+          throw new UnauthorizedException("Invalid credentials");
+        }
 
-    const passwordValid = await argon2.verify(user.passwordHash, input.password);
-    if (!passwordValid) {
-      throw new UnauthorizedException("Invalid credentials");
-    }
+        const passwordValid = await argon2.verify(
+          user.passwordHash,
+          input.password,
+        );
+        if (!passwordValid) {
+          throw new UnauthorizedException("Invalid credentials");
+        }
 
-    return this.issueSession(user.id, user.schoolId, user.role, user.email, input.deviceName);
+        await this.tenantContext.setPrincipal(
+          tx,
+          user.schoolId,
+          user.id,
+          user.role,
+        );
+        return this.issueSession(tx, user, input.deviceName);
+      },
+    );
   }
 
   async refresh(refreshToken: string, deviceName?: string) {
-    const tokenHash = this.tokenHash(refreshToken);
-    const session = await this.prisma.refreshTokenSession.findUnique({
-      where: { tokenHash },
-      include: { user: true },
-    });
-    if (
-      !session ||
-      session.revokedAt ||
-      session.expiresAt.getTime() <= Date.now() ||
-      !session.user.isActive ||
-      session.user.deletedAt
-    ) {
-      throw new UnauthorizedException("Refresh session is invalid or revoked");
+    let payload;
+    try {
+      ({ payload } = await jwtVerify(
+        refreshToken,
+        new TextEncoder().encode(this.refreshSecret()),
+        { algorithms: ["HS256"] },
+      ));
+    } catch {
+      throw new UnauthorizedException("Refresh session is invalid or expired");
     }
 
-    await this.prisma.refreshTokenSession.update({
-      where: { id: session.id },
-      data: { revokedAt: new Date() },
-    });
+    const userId = payload.sub;
+    const schoolId =
+      typeof payload.schoolId === "string" ? payload.schoolId : null;
+    const role = typeof payload.role === "string" ? payload.role : "";
+    if (!userId || (role !== "PLATFORM_ADMIN" && !schoolId)) {
+      throw new UnauthorizedException("Refresh session is invalid");
+    }
 
-    return this.issueSession(
-      session.user.id,
-      session.user.schoolId,
-      session.user.role,
-      session.user.email,
-      deviceName ?? session.deviceName ?? undefined,
+    return this.tenantContext.runAuthenticated(
+      schoolId,
+      userId,
+      role,
+      async (tx) => {
+        const session = await tx.refreshTokenSession.findUnique({
+          where: { tokenHash: this.tokenHash(refreshToken) },
+          include: { user: true },
+        });
+        if (
+          !session ||
+          session.userId !== userId ||
+          session.schoolId !== schoolId ||
+          session.revokedAt ||
+          session.expiresAt.getTime() <= Date.now() ||
+          !session.user.isActive ||
+          session.user.deletedAt
+        ) {
+          throw new UnauthorizedException(
+            "Refresh session is invalid or revoked",
+          );
+        }
+
+        await tx.refreshTokenSession.update({
+          where: { id: session.id },
+          data: { revokedAt: new Date() },
+        });
+        return this.issueSession(
+          tx,
+          session.user,
+          deviceName ?? session.deviceName ?? undefined,
+        );
+      },
     );
   }
 
   private async issueSession(
-    userId: string,
-    schoolId: string | null,
-    role: string,
-    email: string,
+    tx: Prisma.TransactionClient,
+    user: User,
     deviceName?: string,
   ) {
     const accessToken = await new SignJWT({
-      schoolId,
-      role,
-      email,
+      schoolId: user.schoolId,
+      role: user.role,
+      email: user.email,
     })
       .setProtectedHeader({ alg: "HS256", typ: "JWT" })
-      .setSubject(userId)
+      .setSubject(user.id)
       .setIssuedAt()
       .setExpirationTime("15m")
       .sign(new TextEncoder().encode(this.accessSecret()));
 
     const refreshToken = await new SignJWT({
-      schoolId,
-      role,
-      email,
+      schoolId: user.schoolId,
+      role: user.role,
+      email: user.email,
       sid: randomUUID(),
     })
       .setProtectedHeader({ alg: "HS256", typ: "JWT" })
-      .setSubject(userId)
+      .setSubject(user.id)
       .setIssuedAt()
       .setExpirationTime("30d")
       .sign(new TextEncoder().encode(this.refreshSecret()));
 
-    const { payload } = await jwtVerify(
-      refreshToken,
-      new TextEncoder().encode(this.refreshSecret()),
-      { algorithms: ["HS256"] },
-    );
-    const expiresAt =
-      typeof payload.exp === "number"
-        ? new Date(payload.exp * 1000)
-        : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-
-    await this.prisma.refreshTokenSession.create({
+    await tx.refreshTokenSession.create({
       data: {
-        schoolId,
-        userId,
+        schoolId: user.schoolId,
+        userId: user.id,
         tokenHash: this.tokenHash(refreshToken),
         deviceName,
-        expiresAt,
+        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
       },
     });
 

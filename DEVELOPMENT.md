@@ -345,15 +345,18 @@ CI must pass lint, type-check, unit, integration tests and security scans before
 
 ## 15. Local Development
 
-The core API and seed script load `services/core-api/.env`. Copy `.env.example` to `.env` in that directory and set `DATABASE_URL`, `JWT_ACCESS_SECRET`, and `JWT_REFRESH_SECRET`. Start PostgreSQL before applying migrations or seeding:
+The core API and seed script load `services/core-api/.env`. For a local database, copy `.env.example` to `.env` in that directory and set `DATABASE_URL`, `TEST_DATABASE_URL`, `JWT_ACCESS_SECRET`, and `JWT_REFRESH_SECRET`. Both database URLs should point to the local development database; never use a production URL for integration tests. Start PostgreSQL before applying migrations or seeding:
 
 ```powershell
 docker compose -f infra/docker/docker-compose.dev.yml up -d postgres
+docker compose -f infra/docker/docker-compose.dev.yml exec -T postgres psql -U schools_hubs -d schools_hubs -f /docker-entrypoint-initdb.d/10-app-role.sql
 cd services/core-api
 pnpm db:migrate
 pnpm db:seed
 pnpm dev
 ```
+
+`DATABASE_URL` must use `schools_hubs_app`, a non-superuser role. The SQL setup runs automatically for a new database volume; the `exec` command also applies it to an existing local volume and transfers existing schema objects to the app role. Run `pnpm test:integration` after migrations and seeding to verify the API tenant context and PostgreSQL RLS together. The integration test deliberately requires `TEST_DATABASE_URL` so it cannot accidentally run against the database configured for the app.
 
 ```bash
 pnpm install
