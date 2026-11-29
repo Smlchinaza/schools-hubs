@@ -345,6 +345,16 @@ CI must pass lint, type-check, unit, integration tests and security scans before
 
 ## 15. Local Development
 
+The core API and seed script load `services/core-api/.env`. Copy `.env.example` to `.env` in that directory and set `DATABASE_URL`, `JWT_ACCESS_SECRET`, and `JWT_REFRESH_SECRET`. Start PostgreSQL before applying migrations or seeding:
+
+```powershell
+docker compose -f infra/docker/docker-compose.dev.yml up -d postgres
+cd services/core-api
+pnpm db:migrate
+pnpm db:seed
+pnpm dev
+```
+
 ```bash
 pnpm install
 docker compose -f infra/docker/docker-compose.dev.yml up -d   # requires Docker Desktop

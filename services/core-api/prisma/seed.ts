@@ -1,3 +1,4 @@
+import "dotenv/config";
 import "reflect-metadata";
 import argon2 from "argon2";
 import { PrismaClient, SchoolSubscriptionStatus, UserRole } from "@prisma/client";
