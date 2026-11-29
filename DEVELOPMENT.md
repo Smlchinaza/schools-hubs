@@ -370,6 +370,21 @@ python -m venv .venv
 
 The core identity foundation now includes Prisma migrations, RLS policies, rotating refresh sessions, and seed data for two schools. Add future tenant-owned tables in forward-only migrations and preserve the two-school seed requirement so tenant-isolation can always be tested locally.
 
+### Academic structure and people imports
+
+The core API provides school-admin-only endpoints for academic sessions, their three ordered terms, classes, and class arms:
+
+- `GET/POST /api/v1/academic/sessions`
+- `POST /api/v1/academic/sessions/:sessionId/terms`
+- `GET/POST /api/v1/academic/classes`
+- `POST /api/v1/academic/classes/:classId/arms`
+- `POST /api/v1/imports/students`
+- `POST /api/v1/imports/teachers`
+
+Create a session, its terms, classes, and arms before importing students. Import endpoints accept JSON with a `csv` string (maximum 1 MB, 5,000 data rows). Student CSV headers are `admission_number,name,session,class,arm`; each row creates a student and an enrollment for the named session/class/arm. Teacher CSV headers are `name,email`; an optional `phone` column is supported. Teacher imports create school-scoped directory profiles, not login accounts.
+
+The importer reports valid rows imported and per-row errors (CSV line numbers include the header). Valid rows are retained when other rows fail validation. Duplicate admission numbers and teacher emails are rejected; names for sessions/classes/arms and session/class/arm references are matched case-insensitively. All new academic and people tables use RLS and tenant-consistent foreign keys. Apply this feature's forward migration with `pnpm db:migrate` from `services/core-api`.
+
 ---
 
 ## 16. Phased Scope (do not build ahead without approval)
