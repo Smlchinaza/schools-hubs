@@ -1,0 +1,85 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum SchoolSubscriptionStatus {
+  TRIAL
+  ACTIVE
+  SUSPENDED
+}
+
+enum UserRole {
+  PLATFORM_ADMIN
+  SCHOOL_ADMIN
+  EXAM_OFFICER
+  HOD
+  FORM_TEACHER
+  SUBJECT_TEACHER
+  STUDENT
+  PARENT
+}
+
+model School {
+  id                String                   @id @default(uuid()) @db.Uuid
+  name              String
+  state             String
+  subscriptionStatus SchoolSubscriptionStatus @default(TRIAL) @map("subscription_status")
+  createdAt         DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
+  users             User[]
+  auditLogs         AuditLog[]
+
+  @@map("schools")
+}
+
+model User {
+  id           String                  @id @default(uuid()) @db.Uuid
+  schoolId     String?                 @map("school_id") @db.Uuid
+  email        String                  @unique
+  name         String
+  passwordHash String                  @map("password_hash")
+  role         UserRole
+  isActive     Boolean                 @default(true) @map("is_active")
+  deletedAt    DateTime?               @map("deleted_at") @db.Timestamptz(6)
+  createdAt    DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+  school       School?                 @relation(fields: [schoolId], references: [id])
+  sessions     RefreshTokenSession[]
+
+  @@index([schoolId])
+  @@map("users")
+}
+
+model RefreshTokenSession {
+  id           String   @id @default(uuid()) @db.Uuid
+  schoolId     String?  @map("school_id") @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  tokenHash    String   @unique @map("token_hash")
+  deviceName   String?  @map("device_name")
+  expiresAt    DateTime @map("expires_at") @db.Timestamptz(6)
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([schoolId])
+  @@index([userId])
+  @@map("refresh_token_sessions")
+}
+
+model AuditLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  schoolId  String   @map("school_id") @db.Uuid
+  actorId   String   @map("actor_id") @db.Uuid
+  action    String
+  metadata  Json     @default("{}")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  school    School   @relation(fields: [schoolId], references: [id])
+
+  @@index([schoolId])
+  @@map("audit_logs")
+}

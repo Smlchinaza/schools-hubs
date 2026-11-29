@@ -355,7 +355,7 @@ python -m venv .venv
 .\.venv\Scripts\python -m uvicorn app.main:app --reload
 ```
 
-The initial scaffold exposes health endpoints only; feature modules, database migrations, and seed scripts are not implemented yet. When added, seed data must include **two schools** so tenant-isolation can always be tested locally.
+The core identity foundation now includes Prisma migrations, RLS policies, rotating refresh sessions, and seed data for two schools. Add future tenant-owned tables in forward-only migrations and preserve the two-school seed requirement so tenant-isolation can always be tested locally.
 
 ---
 
