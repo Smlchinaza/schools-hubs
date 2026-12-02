@@ -209,6 +209,34 @@ async function listResultBatchesAs(
   return lastValueFrom(interceptor.intercept(createRequestContext(principal), next));
 }
 
+async function seedWorkflowRecords(
+  schoolId: string,
+  actorId: string,
+  batchId: string,
+  suffix: string,
+) {
+  await tenantContext.run(schoolId, actorId, async (tx) => {
+    await tx.approvalRecord.create({
+      data: {
+        schoolId,
+        batchId,
+        stage: "VETTING",
+        decision: "APPROVED",
+        actorId,
+      },
+    });
+    await tx.outboxEvent.create({
+      data: {
+        schoolId,
+        aggregateType: "ResultBatch",
+        aggregateId: batchId,
+        eventType: `test.workflow.${suffix.toLowerCase()}`,
+        payload: { batchId },
+      },
+    });
+  });
+}
+
 before(async () => {
   await prisma.$connect();
   const [role] = await prisma.$queryRaw<
@@ -236,6 +264,20 @@ before(async () => {
     schoolA: schoolA.resultBatchId,
     schoolB: schoolB.resultBatchId,
   };
+  await Promise.all([
+    seedWorkflowRecords(
+      SCHOOL_A_ID,
+      SCHOOL_A_ADMIN_ID,
+      resultBatchFixtureIds.schoolA,
+      "A",
+    ),
+    seedWorkflowRecords(
+      SCHOOL_B_ID,
+      SCHOOL_B_ADMIN_ID,
+      resultBatchFixtureIds.schoolB,
+      "B",
+    ),
+  ]);
 });
 
 after(async () => {
@@ -339,4 +381,72 @@ test("result batches and grading schemes stay isolated by school", async () => {
     ["RLS Scheme B"],
   );
   assert.ok(schoolBResults.every((batch) => batch.schoolId === SCHOOL_B_ID));
+});
+
+test("approval records and outbox events stay isolated by school", async () => {
+  const batchIds = [
+    resultBatchFixtureIds.schoolA,
+    resultBatchFixtureIds.schoolB,
+  ];
+  const readAsSchool = (schoolId: string, adminId: string, email: string) => {
+    const principal: AuthPrincipal = {
+      sub: adminId,
+      schoolId,
+      role: "SCHOOL_ADMIN",
+      email,
+    };
+    const next: CallHandler<{
+      approvals: Array<{ batchId: string; schoolId: string }>;
+      events: Array<{ aggregateId: string; schoolId: string }>;
+    }> = {
+      handle: () =>
+        defer(() =>
+          from(
+            Promise.all([
+              tenantContext.client.approvalRecord.findMany({
+                where: { batchId: { in: batchIds } },
+                select: { batchId: true, schoolId: true },
+              }),
+              tenantContext.client.outboxEvent.findMany({
+                where: { aggregateId: { in: batchIds } },
+                select: { aggregateId: true, schoolId: true },
+              }),
+            ]).then(([approvals, events]) => ({ approvals, events })),
+          ),
+        ),
+    };
+    return lastValueFrom(interceptor.intercept(createRequestContext(principal), next));
+  };
+
+  const schoolAResults = await readAsSchool(
+    SCHOOL_A_ID,
+    SCHOOL_A_ADMIN_ID,
+    "admin@greenfield.local",
+  );
+  assert.deepEqual(
+    schoolAResults.approvals.map((record) => record.batchId),
+    [resultBatchFixtureIds.schoolA],
+  );
+  assert.ok(schoolAResults.approvals.every((record) => record.schoolId === SCHOOL_A_ID));
+  assert.deepEqual(
+    schoolAResults.events.map((event) => event.aggregateId),
+    [resultBatchFixtureIds.schoolA],
+  );
+  assert.ok(schoolAResults.events.every((event) => event.schoolId === SCHOOL_A_ID));
+
+  const schoolBResults = await readAsSchool(
+    SCHOOL_B_ID,
+    SCHOOL_B_ADMIN_ID,
+    "admin@bluecrest.local",
+  );
+  assert.deepEqual(
+    schoolBResults.approvals.map((record) => record.batchId),
+    [resultBatchFixtureIds.schoolB],
+  );
+  assert.ok(schoolBResults.approvals.every((record) => record.schoolId === SCHOOL_B_ID));
+  assert.deepEqual(
+    schoolBResults.events.map((event) => event.aggregateId),
+    [resultBatchFixtureIds.schoolB],
+  );
+  assert.ok(schoolBResults.events.every((event) => event.schoolId === SCHOOL_B_ID));
 });

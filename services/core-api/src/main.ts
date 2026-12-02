@@ -16,6 +16,7 @@ import { PrismaService } from "./prisma/prisma.service";
 import { ResultsController } from "./results/results.controller";
 import { SchoolController } from "./tenant/school.controller";
 import { TenantContextService } from "./tenant/tenant-context.service";
+import { WorkflowController } from "./workflow/workflow.controller";
 
 @Controller("api/v1/health")
 class HealthController {
@@ -34,6 +35,7 @@ class HealthController {
     ImportsController,
     PeopleController,
     ResultsController,
+    WorkflowController,
   ],
   providers: [
     PrismaService,

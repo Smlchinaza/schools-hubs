@@ -26,29 +26,35 @@ enum UserRole {
 
 enum ResultBatchStatus {
   DRAFT
+  PENDING_VETTING
+  PENDING_APPROVAL
+  APPROVED
+  PUBLISHED
 }
 
 model School {
-  id                  String                   @id @default(uuid()) @db.Uuid
-  name                String
-  state               String
-  subscriptionStatus  SchoolSubscriptionStatus @default(TRIAL) @map("subscription_status")
-  createdAt           DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
-  users               User[]
-  auditLogs           AuditLog[]
-  academicSessions    AcademicSession[]
-  classes             SchoolClass[]
-  students            Student[]
-  teachers            Teacher[]
-  enrollments         Enrollment[]
-  subjects            Subject[]
-  teacherAssignments  TeacherAssignment[]
-  gradingSchemes      GradingScheme[]
-  resultBatches       ResultBatch[]
-  resultEntries       ResultEntry[]
-  resultEntryScores   ResultEntryScore[]
-  resultEntryVersions ResultEntryVersion[]
+  id                   String                   @id @default(uuid()) @db.Uuid
+  name                 String
+  state                String
+  subscriptionStatus   SchoolSubscriptionStatus @default(TRIAL) @map("subscription_status")
+  createdAt            DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
+  users                User[]
+  auditLogs            AuditLog[]
+  academicSessions     AcademicSession[]
+  classes              SchoolClass[]
+  students             Student[]
+  teachers             Teacher[]
+  enrollments          Enrollment[]
+  subjects             Subject[]
+  teacherAssignments   TeacherAssignment[]
+  gradingSchemes       GradingScheme[]
+  resultBatches        ResultBatch[]
+  resultEntries        ResultEntry[]
+  resultEntryScores    ResultEntryScore[]
+  resultEntryVersions  ResultEntryVersion[]
+  resultBatchApprovals ApprovalRecord[]
+  outboxEvents         OutboxEvent[]
 
   @@map("schools")
 }
@@ -69,6 +75,7 @@ model User {
   teacherProfile        Teacher?
   uploadedResultBatches ResultBatch[]
   resultEntryVersions   ResultEntryVersion[]
+  resultBatchDecisions  ApprovalRecord[]      @relation("ResultBatchDecisionActor")
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -347,12 +354,45 @@ model ResultBatch {
   gradingScheme       GradingScheme     @relation(fields: [schoolId, gradingSchemeId], references: [schoolId, id], onDelete: Restrict)
   uploader            User              @relation(fields: [schoolId, uploaderId], references: [schoolId, id], onDelete: Restrict)
   entries             ResultEntry[]
+  approvalRecords     ApprovalRecord[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, teacherAssignmentId])
   @@unique([schoolId, id, teacherAssignmentId])
   @@index([schoolId, uploaderId])
   @@map("result_batches")
+}
+
+model ApprovalRecord {
+  id        String      @id @default(uuid()) @db.Uuid
+  schoolId  String      @map("school_id") @db.Uuid
+  batchId   String      @map("batch_id") @db.Uuid
+  stage     String
+  decision  String
+  reason    String?
+  actorId   String      @map("actor_id") @db.Uuid
+  createdAt DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  school    School      @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  batch     ResultBatch @relation(fields: [schoolId, batchId], references: [schoolId, id], onDelete: Cascade)
+  actor     User        @relation("ResultBatchDecisionActor", fields: [schoolId, actorId], references: [schoolId, id], onDelete: Restrict)
+
+  @@index([schoolId, batchId, createdAt])
+  @@map("approval_records")
+}
+
+model OutboxEvent {
+  id            String    @id @default(uuid()) @db.Uuid
+  schoolId      String    @map("school_id") @db.Uuid
+  aggregateType String    @map("aggregate_type")
+  aggregateId   String    @map("aggregate_id") @db.Uuid
+  eventType     String    @map("event_type")
+  payload       Json
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  processedAt   DateTime? @map("processed_at") @db.Timestamptz(6)
+  school        School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  @@index([schoolId, processedAt, createdAt])
+  @@map("outbox_events")
 }
 
 model ResultEntry {
