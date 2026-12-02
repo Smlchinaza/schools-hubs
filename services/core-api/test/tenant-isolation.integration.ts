@@ -25,6 +25,7 @@ const prisma = new PrismaService();
 const tenantContext = new TenantContextService(prisma);
 const interceptor = new TenantContextInterceptor(tenantContext);
 let assignmentFixtureIds: { schoolA: string; schoolB: string };
+let resultBatchFixtureIds: { schoolA: string; schoolB: string };
 
 function createRequestContext(principal?: AuthPrincipal): ExecutionContext {
   const request = { headers: {}, principal };
@@ -136,7 +137,27 @@ async function seedAssignmentFixture(
         termId: term.id,
       },
     });
-    return assignment.id;
+    const gradingScheme = await tx.gradingScheme.upsert({
+      where: { schoolId_name: { schoolId, name: `RLS Scheme ${suffix}` } },
+      update: {},
+      create: { schoolId, name: `RLS Scheme ${suffix}` },
+    });
+    const resultBatch = await tx.resultBatch.upsert({
+      where: {
+        schoolId_teacherAssignmentId: {
+          schoolId,
+          teacherAssignmentId: assignment.id,
+        },
+      },
+      update: {},
+      create: {
+        schoolId,
+        teacherAssignmentId: assignment.id,
+        gradingSchemeId: gradingScheme.id,
+        uploaderId: adminId,
+      },
+    });
+    return { assignmentId: assignment.id, resultBatchId: resultBatch.id };
   });
 }
 
@@ -156,6 +177,30 @@ async function listAssignmentsAs(
               id: true,
               schoolId: true,
               subject: { select: { name: true } },
+            },
+          }),
+        ),
+      ),
+  };
+  return lastValueFrom(interceptor.intercept(createRequestContext(principal), next));
+}
+
+async function listResultBatchesAs(
+  principal: AuthPrincipal,
+  batchIds: string[],
+) {
+  const next: CallHandler<
+    Array<{ id: string; schoolId: string; gradingScheme: { name: string } }>
+  > = {
+    handle: () =>
+      defer(() =>
+        from(
+          tenantContext.client.resultBatch.findMany({
+            where: { id: { in: batchIds } },
+            select: {
+              id: true,
+              schoolId: true,
+              gradingScheme: { select: { name: true } },
             },
           }),
         ),
@@ -184,8 +229,12 @@ before(async () => {
     seedAssignmentFixture(SCHOOL_B_ID, SCHOOL_B_ADMIN_ID, "B"),
   ]);
   assignmentFixtureIds = {
-    schoolA,
-    schoolB,
+    schoolA: schoolA.assignmentId,
+    schoolB: schoolB.assignmentId,
+  };
+  resultBatchFixtureIds = {
+    schoolA: schoolA.resultBatchId,
+    schoolB: schoolB.resultBatchId,
   };
 });
 
@@ -254,4 +303,40 @@ test("teacher assignments and related subjects stay isolated by school", async (
     ["RLS Subject B"],
   );
   assert.ok(schoolBResults.every((assignment) => assignment.schoolId === SCHOOL_B_ID));
+});
+
+test("result batches and grading schemes stay isolated by school", async () => {
+  const batchIds = [
+    resultBatchFixtureIds.schoolA,
+    resultBatchFixtureIds.schoolB,
+  ];
+  const schoolAResults = await listResultBatchesAs(
+    {
+      sub: SCHOOL_A_ADMIN_ID,
+      schoolId: SCHOOL_A_ID,
+      role: "SCHOOL_ADMIN",
+      email: "admin@greenfield.local",
+    },
+    batchIds,
+  );
+  assert.deepEqual(
+    schoolAResults.map((batch) => batch.gradingScheme.name),
+    ["RLS Scheme A"],
+  );
+  assert.ok(schoolAResults.every((batch) => batch.schoolId === SCHOOL_A_ID));
+
+  const schoolBResults = await listResultBatchesAs(
+    {
+      sub: SCHOOL_B_ADMIN_ID,
+      schoolId: SCHOOL_B_ID,
+      role: "SCHOOL_ADMIN",
+      email: "admin@bluecrest.local",
+    },
+    batchIds,
+  );
+  assert.deepEqual(
+    schoolBResults.map((batch) => batch.gradingScheme.name),
+    ["RLS Scheme B"],
+  );
+  assert.ok(schoolBResults.every((batch) => batch.schoolId === SCHOOL_B_ID));
 });

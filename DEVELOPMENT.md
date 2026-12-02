@@ -132,7 +132,7 @@ Failure/side states: `QUARANTINED` (failed validation or malware scan), `EXTRACT
 - Transitions are idempotent; replaying an event must not duplicate results.
 - Published results are **immutable**. Corrections create a new `ResultVersion` with `reason`, `requested_by`, `approved_by`.
 
-**Events** (defined in `packages/contracts`): `batch.uploaded`, `batch.scanned_safe`, `batch.vetted`, `batch.vetting_rejected`, `extraction.completed`, `batch.teacher_confirmed`, `batch.approved`, `batch.rejected`, `results.published`, `result.corrected`.
+**Events** (defined in `packages/contracts`): `batch.uploaded`, `batch.submitted_for_vetting`, `batch.scanned_safe`, `batch.vetted`, `batch.vetting_rejected`, `extraction.completed`, `batch.teacher_confirmed`, `batch.approved`, `batch.rejected`, `results.published`, `result.corrected`.
 
 ---
 
@@ -388,7 +388,15 @@ Create a session, its terms, classes, and arms before importing students. Import
 
 The importer reports valid rows imported and per-row errors (CSV line numbers include the header). Valid rows are retained when other rows fail validation. Duplicate admission numbers and teacher emails are rejected; names for sessions/classes/arms and session/class/arm references are matched case-insensitively. All new academic and people tables use RLS and tenant-consistent foreign keys. Apply this feature's forward migration with `pnpm db:migrate` from `services/core-api`.
 
-Subjects are school-scoped and may have an optional code. Assignments are scoped to one teacher, subject, class arm, and term; create the teacher profile through CSV import first. Assignment references are revalidated in the authenticated tenant context, and duplicate assignments are rejected. `GET /api/v1/academic/teacher-assignments` optionally accepts `termId` to filter results. Teacher profiles remain directory records and are not yet linked to login accounts.
+Subjects are school-scoped and may have an optional code. Assignments are scoped to one teacher, subject, class arm, and term; create the teacher profile through CSV import first. Assignment references are revalidated in the authenticated tenant context, and duplicate assignments are rejected. `GET /api/v1/academic/teacher-assignments` optionally accepts `termId` to filter results.
+
+Teacher profiles can now be linked to an existing active `SUBJECT_TEACHER` login using `GET /api/v1/people/subject-teacher-accounts` and `POST /api/v1/people/teachers/:teacherId/link-account`. School admins configure grading schemes through `POST /api/v1/academic/grading-schemes`; component weights must total 100, and grade boundaries must be unique, ascending, and start at zero.
+
+The result-entry slice supports manual JSON entry (`POST /api/v1/results/entries`) and CSV import (`POST /api/v1/results/import`). CSV headers are `admission_number` followed by each scheme component code (case-insensitive). Each score is checked against its component maximum; totals are the weighted component percentages normalized to 100. Only active students enrolled in the assignment's class arm for that session are accepted. Valid rows are saved in a draft batch while invalid rows are returned with row/line errors; each assignment can have one draft batch and each student can appear once in that assignment. `GET /api/v1/results/batches/:batchId` reads a batch, and `PATCH /api/v1/results/batches/:batchId/entries/:entryId` corrects a draft entry with an expected version and reason; every accepted revision stores a score snapshot. Subject teachers can access only their linked assignments.
+
+The workflow API moves manual/CSV result batches through `DRAFT → PENDING_VETTING → PENDING_APPROVAL → APPROVED → PUBLISHED`. A teacher or school admin submits a draft using `POST /api/v1/workflow/batches/:batchId/submit`; Exam Officers/HODs review `GET /api/v1/workflow/vetting/queue` and decide with `POST /api/v1/workflow/batches/:batchId/vet`; School Admins review `GET /api/v1/workflow/approvals/queue`, decide with `POST /api/v1/workflow/batches/:batchId/approve`, and publish approved batches with `POST /api/v1/workflow/batches/:batchId/publish`. Rejection requires a reason and returns the batch to `DRAFT` for correction and resubmission. A batch uploader cannot vet or approve their own batch. Every transition conditionally updates the batch and writes its approval record, audit entry, and transactional outbox event together. Published batches cannot be edited through the draft-correction endpoint.
+
+Until officer-to-class/subject assignments are modeled, Gate 1 access is tenant-scoped but school-wide for Exam Officers and HODs. This is a temporary authorization limitation; add explicit assignment scope before relying on Gate 1 for production approvals. Grade application, student/parent result access, post-publication correction approvals, and report-card generation remain future work.
 
 ---
 

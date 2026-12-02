@@ -61,6 +61,95 @@ const teacherAssignmentSchema = z.object({
   termId: z.uuid(),
 });
 
+const decimalScoreSchema = z
+  .number()
+  .refine(
+    (value) => Number(value.toFixed(2)) === value,
+    "Use at most two decimal places.",
+  );
+
+const gradingSchemeSchema = z
+  .object({
+    name: z.string().trim().min(2).max(100),
+    components: z
+      .array(
+        z.object({
+          code: z.string().trim().min(1).max(20).transform((value) => value.toUpperCase()),
+          name: z.string().trim().min(2).max(100),
+          maxScore: decimalScoreSchema.positive().max(1000),
+          weight: decimalScoreSchema.positive().max(100),
+        }),
+      )
+      .min(1)
+      .max(20),
+    gradeBoundaries: z
+      .array(
+        z.object({
+          grade: z.string().trim().min(1).max(10).transform((value) => value.toUpperCase()),
+          minimumScore: decimalScoreSchema.min(0).max(100),
+        }),
+      )
+      .min(1)
+      .max(30),
+  })
+  .superRefine((scheme, context) => {
+    const weightTotal = scheme.components.reduce(
+      (total, component) => total + component.weight,
+      0,
+    );
+    if (Math.round(weightTotal * 100) !== 10_000) {
+      context.addIssue({
+        code: "custom",
+        message: "Assessment component weights must total 100.",
+        path: ["components"],
+      });
+    }
+
+    const componentCodes = scheme.components.map((component) => component.code);
+    if (new Set(componentCodes).size !== componentCodes.length) {
+      context.addIssue({
+        code: "custom",
+        message: "Assessment component codes must be unique.",
+        path: ["components"],
+      });
+    }
+    if (componentCodes.includes("ADMISSION_NUMBER")) {
+      context.addIssue({
+        code: "custom",
+        message: "ADMISSION_NUMBER is reserved for the result-import student identifier.",
+        path: ["components"],
+      });
+    }
+
+    const grades = scheme.gradeBoundaries.map((boundary) => boundary.grade);
+    if (new Set(grades).size !== grades.length) {
+      context.addIssue({
+        code: "custom",
+        message: "Grade labels must be unique.",
+        path: ["gradeBoundaries"],
+      });
+    }
+    if (scheme.gradeBoundaries[0]?.minimumScore !== 0) {
+      context.addIssue({
+        code: "custom",
+        message: "The first grade boundary must start at zero.",
+        path: ["gradeBoundaries", 0, "minimumScore"],
+      });
+    }
+    for (let index = 1; index < scheme.gradeBoundaries.length; index += 1) {
+      if (
+        scheme.gradeBoundaries[index].minimumScore <=
+        scheme.gradeBoundaries[index - 1].minimumScore
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: "Grade boundaries must be in strictly ascending order.",
+          path: ["gradeBoundaries", index, "minimumScore"],
+        });
+      }
+    }
+  });
+
 function parseBody<T extends z.ZodType>(
   schema: T,
   body: unknown,
@@ -412,6 +501,82 @@ export class AcademicController {
         throw new ConflictException({
           code: "TEACHER_ASSIGNMENT_ALREADY_EXISTS",
           message: "This teacher is already assigned to this subject, class, and term.",
+        });
+      }
+      throw error;
+    }
+  }
+
+  @Get("grading-schemes")
+  async listGradingSchemes() {
+    return this.tenantContext.client.gradingScheme.findMany({
+      where: { deletedAt: null },
+      include: {
+        components: { orderBy: { sequence: "asc" } },
+        gradeBoundaries: { orderBy: { sequence: "asc" } },
+      },
+      orderBy: { name: "asc" },
+    });
+  }
+
+  @Post("grading-schemes")
+  async createGradingScheme(
+    @Body() body: unknown,
+    @Req() request: { principal: AuthPrincipal },
+  ) {
+    const data = parseBody(gradingSchemeSchema, body);
+    const schoolId = request.principal.schoolId!;
+    const db = this.tenantContext.client;
+    try {
+      const scheme = await db.gradingScheme.create({
+        data: { schoolId, name: data.name },
+      });
+      await Promise.all([
+        db.gradingComponent.createMany({
+          data: data.components.map((component, index) => ({
+            schoolId,
+            schemeId: scheme.id,
+            code: component.code,
+            name: component.name,
+            maxScore: new Prisma.Decimal(component.maxScore),
+            weight: new Prisma.Decimal(component.weight),
+            sequence: index + 1,
+          })),
+        }),
+        db.gradeBoundary.createMany({
+          data: data.gradeBoundaries.map((boundary, index) => ({
+            schoolId,
+            schemeId: scheme.id,
+            grade: boundary.grade,
+            minimumScore: new Prisma.Decimal(boundary.minimumScore),
+            sequence: index + 1,
+          })),
+        }),
+      ]);
+      await db.auditLog.create({
+        data: {
+          schoolId,
+          actorId: request.principal.sub,
+          action: "academic.grading_scheme.created",
+          metadata: {
+            schemeId: scheme.id,
+            componentCount: data.components.length,
+            gradeBoundaryCount: data.gradeBoundaries.length,
+          },
+        },
+      });
+      return db.gradingScheme.findUniqueOrThrow({
+        where: { schoolId_id: { schoolId, id: scheme.id } },
+        include: {
+          components: { orderBy: { sequence: "asc" } },
+          gradeBoundaries: { orderBy: { sequence: "asc" } },
+        },
+      });
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictException({
+          code: "GRADING_SCHEME_ALREADY_EXISTS",
+          message: "A grading scheme with this name already exists.",
         });
       }
       throw error;
