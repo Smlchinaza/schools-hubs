@@ -61,6 +61,12 @@ const teacherAssignmentSchema = z.object({
   termId: z.uuid(),
 });
 
+const formTeacherAssignmentSchema = z.object({
+  teacherId: z.uuid(),
+  classArmId: z.uuid(),
+  sessionId: z.uuid(),
+});
+
 const decimalScoreSchema = z
   .number()
   .refine(
@@ -501,6 +507,96 @@ export class AcademicController {
         throw new ConflictException({
           code: "TEACHER_ASSIGNMENT_ALREADY_EXISTS",
           message: "This teacher is already assigned to this subject, class, and term.",
+        });
+      }
+      throw error;
+    }
+  }
+
+  @Get("form-teacher-assignments")
+  async listFormTeacherAssignments() {
+    return this.tenantContext.client.formTeacherAssignment.findMany({
+      include: {
+        teacher: { select: { id: true, name: true, email: true } },
+        classArm: {
+          select: {
+            id: true,
+            name: true,
+            schoolClass: { select: { id: true, name: true } },
+          },
+        },
+        session: { select: { id: true, name: true } },
+      },
+      orderBy: [{ sessionId: "asc" }, { classArmId: "asc" }],
+    });
+  }
+
+  @Post("form-teacher-assignments")
+  async createFormTeacherAssignment(
+    @Body() body: unknown,
+    @Req() request: { principal: AuthPrincipal },
+  ) {
+    const data = parseBody(formTeacherAssignmentSchema, body);
+    const schoolId = request.principal.schoolId!;
+    const db = this.tenantContext.client;
+    const [teacher, classArm, session] = await Promise.all([
+      db.teacher.findFirst({
+        where: { id: data.teacherId, deletedAt: null },
+        select: {
+          id: true,
+          user: {
+            select: { role: true, isActive: true, deletedAt: true },
+          },
+        },
+      }),
+      db.classArm.findFirst({
+        where: { id: data.classArmId, deletedAt: null },
+        select: { id: true },
+      }),
+      db.academicSession.findFirst({
+        where: { id: data.sessionId, deletedAt: null },
+        select: { id: true },
+      }),
+    ]);
+    if (
+      !teacher ||
+      !teacher.user ||
+      teacher.user.role !== "FORM_TEACHER" ||
+      !teacher.user.isActive ||
+      teacher.user.deletedAt ||
+      !classArm ||
+      !session
+    ) {
+      throw new NotFoundException({
+        code: "FORM_TEACHER_ASSIGNMENT_REFERENCE_NOT_FOUND",
+        message:
+          "An active linked form teacher, class arm, and session are required.",
+      });
+    }
+
+    try {
+      const assignment = await db.formTeacherAssignment.create({
+        data: { schoolId, ...data },
+      });
+      await db.auditLog.create({
+        data: {
+          schoolId,
+          actorId: request.principal.sub,
+          action: "academic.form_teacher_assignment.created",
+          metadata: {
+            assignmentId: assignment.id,
+            teacherId: assignment.teacherId,
+            classArmId: assignment.classArmId,
+            sessionId: assignment.sessionId,
+          },
+        },
+      });
+      return assignment;
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictException({
+          code: "FORM_TEACHER_ASSIGNMENT_ALREADY_EXISTS",
+          message: "This class already has a form teacher for the session.",
         });
       }
       throw error;

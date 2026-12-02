@@ -18,20 +18,43 @@ const principal = {
   email: "officer@example.test",
 };
 
-function createController(status: string, entryCount = 1, updateCount = 1) {
+function createController(
+  status: string,
+  entryCount = 1,
+  updateCount = 1,
+  gradeBoundaries = [{ grade: "A", minimumScore: { toNumber: () => 75 } }],
+) {
   const savedApprovals: Record<string, unknown>[] = [];
   const savedAudits: Record<string, unknown>[] = [];
   const savedEvents: Record<string, unknown>[] = [];
   const updates: Record<string, unknown>[] = [];
+  const gradeUpdates: Record<string, unknown>[] = [];
   const db = {
     resultBatch: {
-      findFirst: async () => ({ id: batchId, status, uploaderId }),
+      findFirst: async () => ({
+        id: batchId,
+        status,
+        uploaderId,
+        gradingScheme: {
+          id: "scheme",
+          gradeBoundaries,
+        },
+        entries:
+          entryCount === 0
+            ? []
+            : [{ id: "entry-1", totalScore: { toNumber: () => 82 }, grade: null }],
+      }),
       updateMany: async (args: Record<string, unknown>) => {
         updates.push(args);
         return { count: updateCount };
       },
     },
-    resultEntry: { count: async () => entryCount },
+    resultEntry: {
+      updateMany: async (args: Record<string, unknown>) => {
+        gradeUpdates.push(args);
+        return { count: 1 };
+      },
+    },
     approvalRecord: {
       create: async ({ data }: { data: Record<string, unknown> }) => {
         savedApprovals.push(data);
@@ -62,6 +85,7 @@ function createController(status: string, entryCount = 1, updateCount = 1) {
     savedAudits,
     savedEvents,
     updates,
+    gradeUpdates,
   };
 }
 
@@ -128,6 +152,19 @@ test("an empty approved batch cannot be published", async () => {
   assert.equal(state.updates.length, 0);
 });
 
+test("a batch without an applicable grade boundary cannot be published", async () => {
+  const state = createController("APPROVED", 1, 1, []);
+
+  await assert.rejects(
+    state.controller.publishBatch(batchId, {
+      principal: { ...principal, role: "SCHOOL_ADMIN" },
+    }),
+    ConflictException,
+  );
+  assert.equal(state.gradeUpdates.length, 0);
+  assert.equal(state.updates.length, 0);
+});
+
 test("publishing records the immutable publication transition", async () => {
   const state = createController("APPROVED");
 
@@ -136,6 +173,7 @@ test("publishing records the immutable publication transition", async () => {
   });
 
   assert.equal(result.status, "PUBLISHED");
+  assert.deepEqual(state.gradeUpdates[0].data, { grade: "A" });
   assert.deepEqual(state.updates[0].data, { status: "PUBLISHED" });
   assert.equal(state.savedApprovals[0].decision, "PUBLISHED");
   assert.equal(state.savedEvents[0].eventType, "results.published");
@@ -155,4 +193,5 @@ test("a concurrent transition conflict writes no approval, audit, or event", asy
   assert.equal(state.savedApprovals.length, 0);
   assert.equal(state.savedAudits.length, 0);
   assert.equal(state.savedEvents.length, 0);
+  assert.equal(state.gradeUpdates.length, 0);
 });

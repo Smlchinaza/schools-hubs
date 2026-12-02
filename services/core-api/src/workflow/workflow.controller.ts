@@ -17,6 +17,7 @@ import { Roles } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
 import type { AuthPrincipal } from "../auth/auth.types";
 import { TenantContextService } from "../tenant/tenant-context.service";
+import { gradeForScore } from "../results/grading";
 import {
   getResultBatchTransition,
   type ResultBatchAction,
@@ -226,7 +227,22 @@ export class WorkflowController {
     const db = this.tenantContext.client;
     const batch = await db.resultBatch.findFirst({
       where: { id },
-      select: { id: true, status: true },
+      select: {
+        id: true,
+        status: true,
+        gradingScheme: {
+          select: {
+            id: true,
+            gradeBoundaries: {
+              select: { grade: true, minimumScore: true },
+              orderBy: { minimumScore: "asc" },
+            },
+          },
+        },
+        entries: {
+          select: { id: true, totalScore: true, grade: true },
+        },
+      },
     });
     if (!batch) {
       throw new NotFoundException({
@@ -234,16 +250,56 @@ export class WorkflowController {
         message: "Result batch not found.",
       });
     }
-    const entryCount = await db.resultEntry.count({
-      where: { batchId: batch.id },
-    });
-    if (entryCount === 0) {
+    if (batch.status !== "APPROVED") {
+      return this.transition(batch.id, batch.status, "PUBLISH", request.principal);
+    }
+    if (batch.entries.length === 0) {
       throw new ConflictException({
         code: "RESULT_BATCH_EMPTY",
         message: "A result batch must contain entries before it can be published.",
       });
     }
-    return this.transition(batch.id, batch.status, "PUBLISH", request.principal);
+    const grades = batch.entries.map((entry) => {
+      if (entry.grade !== null) {
+        throw new ConflictException({
+          code: "RESULT_GRADE_ALREADY_APPLIED",
+          message: "A grade has already been applied to this result entry.",
+        });
+      }
+      const grade = gradeForScore(
+        entry.totalScore.toNumber(),
+        batch.gradingScheme.gradeBoundaries,
+      );
+      if (!grade) {
+        throw new ConflictException({
+          code: "GRADE_BOUNDARIES_UNAVAILABLE",
+          message: "The grading scheme has no applicable grade boundary.",
+          schemeId: batch.gradingScheme.id,
+        });
+      }
+      return { entryId: entry.id, grade };
+    });
+    return this.transition(
+      batch.id,
+      batch.status,
+      "PUBLISH",
+      request.principal,
+      undefined,
+      async () => {
+        for (const { entryId, grade } of grades) {
+          const updated = await db.resultEntry.updateMany({
+            where: { id: entryId, batchId: batch.id, grade: null },
+            data: { grade },
+          });
+          if (updated.count !== 1) {
+            throw new ConflictException({
+              code: "RESULT_BATCH_TRANSITION_CONFLICT",
+              message: "The result batch changed. Reload it and retry.",
+            });
+          }
+        }
+      },
+    );
   }
 
   private assertNotUploader(uploaderId: string, principal: AuthPrincipal) {
@@ -260,6 +316,7 @@ export class WorkflowController {
     action: ResultBatchAction,
     principal: AuthPrincipal,
     reason?: string,
+    afterStatusUpdate?: () => Promise<void>,
   ) {
     const transition = getResultBatchTransition(currentStatus, action);
     if (!transition) {
@@ -278,6 +335,7 @@ export class WorkflowController {
       principal.sub,
       transition,
       reason,
+      afterStatusUpdate,
     );
     return {
       batchId,
@@ -292,6 +350,7 @@ export class WorkflowController {
     actorId: string,
     transition: ResultBatchTransition,
     reason?: string,
+    afterStatusUpdate?: () => Promise<void>,
   ) {
     const db = this.tenantContext.client;
     const updated = await db.resultBatch.updateMany({
@@ -303,6 +362,9 @@ export class WorkflowController {
         code: "RESULT_BATCH_TRANSITION_CONFLICT",
         message: "The result batch changed. Reload it and retry.",
       });
+    }
+    if (afterStatusUpdate) {
+      await afterStatusUpdate();
     }
 
     await db.approvalRecord.create({

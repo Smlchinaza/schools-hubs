@@ -130,3 +130,89 @@ test("teacher assignment creation rejects an unavailable reference", async () =>
   );
   assert.equal(created, false);
 });
+
+test("form teacher assignment requires a linked active form-teacher login", async () => {
+  let createdData: Record<string, unknown> | undefined;
+  let auditAction = "";
+  const db = {
+    teacher: {
+      findFirst: async () => ({
+        id: "teacher-1",
+        user: { role: "FORM_TEACHER", isActive: true, deletedAt: null },
+      }),
+    },
+    classArm: { findFirst: async () => ({ id: "arm-1" }) },
+    academicSession: { findFirst: async () => ({ id: "session-1" }) },
+    formTeacherAssignment: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        createdData = data;
+        return { id: "form-assignment-1", ...data };
+      },
+    },
+    auditLog: {
+      create: async ({ data }: { data: { action: string } }) => {
+        auditAction = data.action;
+        return {};
+      },
+    },
+  };
+  const tenantContext = {
+    get client() {
+      return db;
+    },
+  } as unknown as TenantContextService;
+  const controller = new AcademicController(tenantContext);
+  const data = {
+    teacherId: "20000000-0000-4000-8000-000000000010",
+    classArmId: "40000000-0000-4000-8000-000000000010",
+    sessionId: "50000000-0000-4000-8000-000000000010",
+  };
+
+  const assignment = await controller.createFormTeacherAssignment(data, {
+    principal,
+  });
+
+  assert.deepEqual(createdData, { schoolId: principal.schoolId, ...data });
+  assert.equal(assignment.sessionId, data.sessionId);
+  assert.equal(auditAction, "academic.form_teacher_assignment.created");
+});
+
+test("form teacher assignment rejects users with another role", async () => {
+  let created = false;
+  const db = {
+    teacher: {
+      findFirst: async () => ({
+        id: "teacher-1",
+        user: { role: "SUBJECT_TEACHER", isActive: true, deletedAt: null },
+      }),
+    },
+    classArm: { findFirst: async () => ({ id: "arm-1" }) },
+    academicSession: { findFirst: async () => ({ id: "session-1" }) },
+    formTeacherAssignment: {
+      create: async () => {
+        created = true;
+        return {};
+      },
+    },
+    auditLog: { create: async () => ({}) },
+  };
+  const tenantContext = {
+    get client() {
+      return db;
+    },
+  } as unknown as TenantContextService;
+  const controller = new AcademicController(tenantContext);
+
+  await assert.rejects(
+    controller.createFormTeacherAssignment(
+      {
+        teacherId: "20000000-0000-4000-8000-000000000010",
+        classArmId: "40000000-0000-4000-8000-000000000010",
+        sessionId: "50000000-0000-4000-8000-000000000010",
+      },
+      { principal },
+    ),
+    NotFoundException,
+  );
+  assert.equal(created, false);
+});

@@ -13,6 +13,8 @@ import { AcademicController } from "./academic/academic.controller";
 import { ImportsController } from "./people/imports.controller";
 import { PeopleController } from "./people/people.controller";
 import { PrismaService } from "./prisma/prisma.service";
+import { PublishedResultsController } from "./results/published-results.controller";
+import { PublishedResultsService } from "./results/published-results.service";
 import { ResultsController } from "./results/results.controller";
 import { SchoolController } from "./tenant/school.controller";
 import { TenantContextService } from "./tenant/tenant-context.service";
@@ -35,6 +37,7 @@ class HealthController {
     ImportsController,
     PeopleController,
     ResultsController,
+    PublishedResultsController,
     WorkflowController,
   ],
   providers: [
@@ -43,6 +46,7 @@ class HealthController {
     AuthService,
     AuthGuard,
     RolesGuard,
+    PublishedResultsService,
     { provide: APP_INTERCEPTOR, useClass: TenantContextInterceptor },
   ],
 })

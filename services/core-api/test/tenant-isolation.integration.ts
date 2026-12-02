@@ -26,6 +26,7 @@ const tenantContext = new TenantContextService(prisma);
 const interceptor = new TenantContextInterceptor(tenantContext);
 let assignmentFixtureIds: { schoolA: string; schoolB: string };
 let resultBatchFixtureIds: { schoolA: string; schoolB: string };
+let formTeacherFixtureIds: { schoolA: string; schoolB: string };
 
 function createRequestContext(principal?: AuthPrincipal): ExecutionContext {
   const request = { headers: {}, principal };
@@ -157,7 +158,27 @@ async function seedAssignmentFixture(
         uploaderId: adminId,
       },
     });
-    return { assignmentId: assignment.id, resultBatchId: resultBatch.id };
+    const formTeacherAssignment = await tx.formTeacherAssignment.upsert({
+      where: {
+        schoolId_classArmId_sessionId: {
+          schoolId,
+          classArmId: classArm.id,
+          sessionId: session.id,
+        },
+      },
+      update: {},
+      create: {
+        schoolId,
+        teacherId: teacher.id,
+        classArmId: classArm.id,
+        sessionId: session.id,
+      },
+    });
+    return {
+      assignmentId: assignment.id,
+      resultBatchId: resultBatch.id,
+      formTeacherAssignmentId: formTeacherAssignment.id,
+    };
   });
 }
 
@@ -202,6 +223,24 @@ async function listResultBatchesAs(
               schoolId: true,
               gradingScheme: { select: { name: true } },
             },
+          }),
+        ),
+      ),
+  };
+  return lastValueFrom(interceptor.intercept(createRequestContext(principal), next));
+}
+
+async function listFormTeacherAssignmentsAs(
+  principal: AuthPrincipal,
+  assignmentIds: string[],
+) {
+  const next: CallHandler<Array<{ id: string; schoolId: string }>> = {
+    handle: () =>
+      defer(() =>
+        from(
+          tenantContext.client.formTeacherAssignment.findMany({
+            where: { id: { in: assignmentIds } },
+            select: { id: true, schoolId: true },
           }),
         ),
       ),
@@ -263,6 +302,10 @@ before(async () => {
   resultBatchFixtureIds = {
     schoolA: schoolA.resultBatchId,
     schoolB: schoolB.resultBatchId,
+  };
+  formTeacherFixtureIds = {
+    schoolA: schoolA.formTeacherAssignmentId,
+    schoolB: schoolB.formTeacherAssignmentId,
   };
   await Promise.all([
     seedWorkflowRecords(
@@ -449,4 +492,40 @@ test("approval records and outbox events stay isolated by school", async () => {
     [resultBatchFixtureIds.schoolB],
   );
   assert.ok(schoolBResults.events.every((event) => event.schoolId === SCHOOL_B_ID));
+});
+
+test("form teacher class assignments stay isolated by school", async () => {
+  const assignmentIds = [
+    formTeacherFixtureIds.schoolA,
+    formTeacherFixtureIds.schoolB,
+  ];
+  const schoolAResults = await listFormTeacherAssignmentsAs(
+    {
+      sub: SCHOOL_A_ADMIN_ID,
+      schoolId: SCHOOL_A_ID,
+      role: "SCHOOL_ADMIN",
+      email: "admin@greenfield.local",
+    },
+    assignmentIds,
+  );
+  assert.deepEqual(
+    schoolAResults.map((assignment) => assignment.id),
+    [formTeacherFixtureIds.schoolA],
+  );
+  assert.ok(schoolAResults.every((assignment) => assignment.schoolId === SCHOOL_A_ID));
+
+  const schoolBResults = await listFormTeacherAssignmentsAs(
+    {
+      sub: SCHOOL_B_ADMIN_ID,
+      schoolId: SCHOOL_B_ID,
+      role: "SCHOOL_ADMIN",
+      email: "admin@bluecrest.local",
+    },
+    assignmentIds,
+  );
+  assert.deepEqual(
+    schoolBResults.map((assignment) => assignment.id),
+    [formTeacherFixtureIds.schoolB],
+  );
+  assert.ok(schoolBResults.every((assignment) => assignment.schoolId === SCHOOL_B_ID));
 });
