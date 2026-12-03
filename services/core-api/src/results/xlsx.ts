@@ -74,6 +74,16 @@ export async function parseXlsx(base64: string): Promise<ParsedXlsx> {
   if (headers.length === 0) {
     throw new XlsxSyntaxError("The XLSX header row is empty.");
   }
+  const seenHeaders = new Set<string>();
+  for (const header of headers) {
+    if (header.length === 0) {
+      continue;
+    }
+    if (seenHeaders.has(header)) {
+      throw new XlsxSyntaxError("XLSX headers must be unique.");
+    }
+    seenHeaders.add(header);
+  }
 
   const records: ParsedXlsx["records"] = [];
   for (let rowNumber = 2; rowNumber <= worksheet.rowCount; rowNumber += 1) {

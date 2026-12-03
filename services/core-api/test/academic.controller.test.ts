@@ -131,6 +131,86 @@ test("teacher assignment creation rejects an unavailable reference", async () =>
   assert.equal(created, false);
 });
 
+test("school admin setup creates a vetting assignment with an audit event", async () => {
+  let createdData: Record<string, unknown> | undefined;
+  let auditMetadata: Record<string, unknown> | undefined;
+  const ids = {
+    userId: "60000000-0000-4000-8000-000000000010",
+    subjectId: "30000000-0000-4000-8000-000000000010",
+    classArmId: "40000000-0000-4000-8000-000000000010",
+    termId: "50000000-0000-4000-8000-000000000010",
+  };
+  const db = {
+    user: { findFirst: async () => ({ id: ids.userId, role: "EXAM_OFFICER" }) },
+    subject: { findFirst: async () => ({ id: ids.subjectId }) },
+    classArm: { findFirst: async () => ({ id: ids.classArmId }) },
+    academicTerm: { findFirst: async () => ({ id: ids.termId }) },
+    vettingAssignment: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        createdData = data;
+        return { id: "vetting-assignment-1", ...data };
+      },
+    },
+    auditLog: {
+      create: async ({ data }: { data: { metadata: Record<string, unknown> } }) => {
+        auditMetadata = data.metadata;
+        return {};
+      },
+    },
+  };
+  const tenantContext = {
+    get client() {
+      return db;
+    },
+  } as unknown as TenantContextService;
+  const controller = new AcademicController(tenantContext);
+
+  const assignment = await controller.createVettingAssignment(ids, { principal });
+
+  assert.deepEqual(createdData, { schoolId: principal.schoolId, ...ids });
+  assert.equal(assignment.id, "vetting-assignment-1");
+  assert.deepEqual(auditMetadata, {
+    assignmentId: "vetting-assignment-1",
+    ...ids,
+  });
+});
+
+test("vetting assignment setup rejects a user without an officer or HOD role", async () => {
+  let created = false;
+  const db = {
+    user: { findFirst: async () => ({ id: "user-1", role: "SUBJECT_TEACHER" }) },
+    subject: { findFirst: async () => ({ id: "subject-1" }) },
+    classArm: { findFirst: async () => ({ id: "arm-1" }) },
+    academicTerm: { findFirst: async () => ({ id: "term-1" }) },
+    vettingAssignment: {
+      create: async () => {
+        created = true;
+        return {};
+      },
+    },
+  };
+  const tenantContext = {
+    get client() {
+      return db;
+    },
+  } as unknown as TenantContextService;
+  const controller = new AcademicController(tenantContext);
+
+  await assert.rejects(
+    controller.createVettingAssignment(
+      {
+        userId: "60000000-0000-4000-8000-000000000010",
+        subjectId: "30000000-0000-4000-8000-000000000010",
+        classArmId: "40000000-0000-4000-8000-000000000010",
+        termId: "50000000-0000-4000-8000-000000000010",
+      },
+      { principal },
+    ),
+    NotFoundException,
+  );
+  assert.equal(created, false);
+});
+
 test("form teacher assignment requires a linked active form-teacher login", async () => {
   let createdData: Record<string, unknown> | undefined;
   let auditAction = "";

@@ -25,3 +25,26 @@ test("RolesGuard denies a principal without a required role", () => {
   };
   assert.throws(() => guard.canActivate(context as never), ForbiddenException);
 });
+
+test("Vet API RolesGuard denies a principal outside Exam Officer or HOD roles", () => {
+  const reflector = {
+    getAllAndOverride: () => ["EXAM_OFFICER", "HOD"],
+  } as Reflector;
+  const guard = new RolesGuard(reflector);
+  const context = {
+    getHandler: () => function handler() {},
+    getClass: () => class TestController {},
+    switchToHttp: () => ({
+      getRequest: () => ({
+        principal: {
+          sub: "20000000-0000-4000-8000-000000000002",
+          schoolId: "10000000-0000-4000-8000-000000000001",
+          role: "SUBJECT_TEACHER",
+          email: "teacher@example.test",
+        },
+      }),
+    }),
+  };
+
+  assert.throws(() => guard.canActivate(context as never), ForbiddenException);
+});

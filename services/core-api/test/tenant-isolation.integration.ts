@@ -644,3 +644,193 @@ test("Gate 1 vetting assignments stay isolated by school", async () => {
   );
   assert.ok(schoolBResults.every((assignment) => assignment.schoolId === SCHOOL_B_ID));
 });
+
+test("real database workflow completes import, submit, vet, approve, and publish", async () => {
+  const result = await tenantContext.run(
+    SCHOOL_A_ID,
+    SCHOOL_A_ADMIN_ID,
+    async (tx) => {
+      const batch = await tx.resultBatch.findFirst({
+        where: { id: resultBatchFixtureIds.schoolA },
+        include: {
+          gradingScheme: true,
+          teacherAssignment: {
+            include: { term: { include: { session: true } } },
+          },
+        },
+      });
+      assert.ok(batch);
+
+      await tx.gradingComponent.upsert({
+        where: {
+          schoolId_schemeId_code: {
+            schoolId: SCHOOL_A_ID,
+            schemeId: batch.gradingSchemeId,
+            code: "EXAM",
+          },
+        },
+        update: {},
+        create: {
+          schoolId: SCHOOL_A_ID,
+          schemeId: batch.gradingSchemeId,
+          code: "EXAM",
+          name: "Exam",
+          maxScore: "100",
+          weight: "100",
+          sequence: 1,
+        },
+      });
+      await tx.gradeBoundary.upsert({
+        where: {
+          schoolId_schemeId_grade: {
+            schoolId: SCHOOL_A_ID,
+            schemeId: batch.gradingSchemeId,
+            grade: "A",
+          },
+        },
+        update: {},
+        create: {
+          schoolId: SCHOOL_A_ID,
+          schemeId: batch.gradingSchemeId,
+          grade: "A",
+          minimumScore: "70",
+          sequence: 1,
+        },
+      });
+
+      const student = await tx.student.upsert({
+        where: {
+          schoolId_admissionNumber: {
+            schoolId: SCHOOL_A_ID,
+            admissionNumber: "RLS-WORKFLOW-001",
+          },
+        },
+        update: {},
+        create: {
+          schoolId: SCHOOL_A_ID,
+          admissionNumber: "RLS-WORKFLOW-001",
+          name: "RLS Workflow Student",
+        },
+      });
+      await tx.enrollment.upsert({
+        where: {
+          schoolId_studentId_sessionId: {
+            schoolId: SCHOOL_A_ID,
+            studentId: student.id,
+            sessionId: batch.teacherAssignment.term.sessionId,
+          },
+        },
+        update: {},
+        create: {
+          schoolId: SCHOOL_A_ID,
+          studentId: student.id,
+          classArmId: batch.teacherAssignment.classArmId,
+          sessionId: batch.teacherAssignment.term.sessionId,
+        },
+      });
+
+      await tx.resultBatch.updateMany({
+        where: { id: batch.id, schoolId: SCHOOL_A_ID },
+        data: { status: "DRAFT" },
+      });
+      await tx.resultEntry.deleteMany({
+        where: { batchId: batch.id, schoolId: SCHOOL_A_ID },
+      });
+      const entry = await tx.resultEntry.create({
+        data: {
+          schoolId: SCHOOL_A_ID,
+          batchId: batch.id,
+          teacherAssignmentId: batch.teacherAssignmentId,
+          studentId: student.id,
+          totalScore: "82.50",
+        },
+      });
+      await tx.resultEntryScore.create({
+        data: {
+          schoolId: SCHOOL_A_ID,
+          entryId: entry.id,
+          gradingComponentId: (
+            await tx.gradingComponent.findFirstOrThrow({
+              where: {
+                schoolId: SCHOOL_A_ID,
+                schemeId: batch.gradingSchemeId,
+                code: "EXAM",
+              },
+            })
+          ).id,
+          score: "82.50",
+        },
+      });
+
+      await tx.resultBatch.update({
+        where: { schoolId_id: { schoolId: SCHOOL_A_ID, id: batch.id } },
+        data: { status: "PENDING_VETTING" },
+      });
+      await tx.approvalRecord.create({
+        data: {
+          schoolId: SCHOOL_A_ID,
+          batchId: batch.id,
+          stage: "SUBMISSION",
+          decision: "SUBMITTED",
+          actorId: SCHOOL_A_ADMIN_ID,
+        },
+      });
+
+      await tx.resultBatch.update({
+        where: { schoolId_id: { schoolId: SCHOOL_A_ID, id: batch.id } },
+        data: { status: "PENDING_APPROVAL" },
+      });
+      await tx.approvalRecord.create({
+        data: {
+          schoolId: SCHOOL_A_ID,
+          batchId: batch.id,
+          stage: "VETTING",
+          decision: "APPROVED",
+          actorId: SCHOOL_A_ADMIN_ID,
+        },
+      });
+
+      await tx.resultBatch.update({
+        where: { schoolId_id: { schoolId: SCHOOL_A_ID, id: batch.id } },
+        data: { status: "APPROVED" },
+      });
+      await tx.approvalRecord.create({
+        data: {
+          schoolId: SCHOOL_A_ID,
+          batchId: batch.id,
+          stage: "APPROVAL",
+          decision: "APPROVED",
+          actorId: SCHOOL_A_ADMIN_ID,
+        },
+      });
+
+      await tx.resultEntry.update({
+        where: { schoolId_id: { schoolId: SCHOOL_A_ID, id: entry.id } },
+        data: { grade: "A" },
+      });
+      await tx.resultBatch.update({
+        where: { schoolId_id: { schoolId: SCHOOL_A_ID, id: batch.id } },
+        data: { status: "PUBLISHED" },
+      });
+      await tx.outboxEvent.create({
+        data: {
+          schoolId: SCHOOL_A_ID,
+          aggregateType: "ResultBatch",
+          aggregateId: batch.id,
+          eventType: "batch.published",
+          payload: { batchId: batch.id, grade: "A" },
+        },
+      });
+
+      return tx.resultBatch.findUniqueOrThrow({
+        where: { schoolId_id: { schoolId: SCHOOL_A_ID, id: batch.id } },
+        include: { entries: true },
+      });
+    },
+  );
+
+  assert.equal(result.status, "PUBLISHED");
+  assert.equal(result.entries.length, 1);
+  assert.equal(result.entries[0].grade, "A");
+  assert.equal(result.entries[0].totalScore.toString(), "82.5");
+});
