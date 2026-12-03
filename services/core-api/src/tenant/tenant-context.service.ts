@@ -33,7 +33,7 @@ export class TenantContextService {
                set_config('app.auth_email', '', true)
       `;
       return this.transactionStorage.run(tx, () => work(tx));
-    });
+    }, { maxWait: 10_000, timeout: 30_000 });
   }
 
   async runPlatformAdmin<T>(
@@ -47,7 +47,7 @@ export class TenantContextService {
                set_config('app.auth_email', '', true)
       `;
       return this.transactionStorage.run(tx, () => work(tx));
-    });
+    }, { maxWait: 10_000, timeout: 30_000 });
   }
 
   async runEmailLookup<T>(
@@ -62,7 +62,7 @@ export class TenantContextService {
                set_config('app.auth_email', ${email}, true)
       `;
       return this.transactionStorage.run(tx, () => work(tx));
-    });
+    }, { maxWait: 10_000, timeout: 30_000 });
   }
 
   async setPrincipal(

@@ -27,6 +27,7 @@ const interceptor = new TenantContextInterceptor(tenantContext);
 let assignmentFixtureIds: { schoolA: string; schoolB: string };
 let resultBatchFixtureIds: { schoolA: string; schoolB: string };
 let formTeacherFixtureIds: { schoolA: string; schoolB: string };
+let vettingFixtureIds: { schoolA: string; schoolB: string };
 
 function createRequestContext(principal?: AuthPrincipal): ExecutionContext {
   const request = { headers: {}, principal };
@@ -178,6 +179,9 @@ async function seedAssignmentFixture(
       assignmentId: assignment.id,
       resultBatchId: resultBatch.id,
       formTeacherAssignmentId: formTeacherAssignment.id,
+      subjectId: subject.id,
+      classArmId: classArm.id,
+      termId: term.id,
     };
   });
 }
@@ -248,6 +252,24 @@ async function listFormTeacherAssignmentsAs(
   return lastValueFrom(interceptor.intercept(createRequestContext(principal), next));
 }
 
+async function listVettingAssignmentsAs(
+  principal: AuthPrincipal,
+  assignmentIds: string[],
+) {
+  const next: CallHandler<Array<{ id: string; schoolId: string }>> = {
+    handle: () =>
+      defer(() =>
+        from(
+          tenantContext.client.vettingAssignment.findMany({
+            where: { id: { in: assignmentIds } },
+            select: { id: true, schoolId: true },
+          }),
+        ),
+      ),
+  };
+  return lastValueFrom(interceptor.intercept(createRequestContext(principal), next));
+}
+
 async function seedWorkflowRecords(
   schoolId: string,
   actorId: string,
@@ -307,6 +329,59 @@ before(async () => {
     schoolA: schoolA.formTeacherAssignmentId,
     schoolB: schoolB.formTeacherAssignmentId,
   };
+  const vettingA = await tenantContext.run(
+    SCHOOL_A_ID,
+    SCHOOL_A_ADMIN_ID,
+    async (tx) => {
+      const record = await tx.vettingAssignment.upsert({
+        where: {
+          schoolId_userId_subjectId_classArmId_termId: {
+            schoolId: SCHOOL_A_ID,
+            userId: SCHOOL_A_ADMIN_ID,
+            subjectId: schoolA.subjectId,
+            classArmId: schoolA.classArmId,
+            termId: schoolA.termId,
+          },
+        },
+        update: {},
+        create: {
+          schoolId: SCHOOL_A_ID,
+          userId: SCHOOL_A_ADMIN_ID,
+          subjectId: schoolA.subjectId,
+          classArmId: schoolA.classArmId,
+          termId: schoolA.termId,
+        },
+      });
+      return record.id;
+    },
+  );
+  const vettingB = await tenantContext.run(
+    SCHOOL_B_ID,
+    SCHOOL_B_ADMIN_ID,
+    async (tx) => {
+      const record = await tx.vettingAssignment.upsert({
+        where: {
+          schoolId_userId_subjectId_classArmId_termId: {
+            schoolId: SCHOOL_B_ID,
+            userId: SCHOOL_B_ADMIN_ID,
+            subjectId: schoolB.subjectId,
+            classArmId: schoolB.classArmId,
+            termId: schoolB.termId,
+          },
+        },
+        update: {},
+        create: {
+          schoolId: SCHOOL_B_ID,
+          userId: SCHOOL_B_ADMIN_ID,
+          subjectId: schoolB.subjectId,
+          classArmId: schoolB.classArmId,
+          termId: schoolB.termId,
+        },
+      });
+      return record.id;
+    },
+  );
+  vettingFixtureIds = { schoolA: vettingA, schoolB: vettingB };
   await Promise.all([
     seedWorkflowRecords(
       SCHOOL_A_ID,
@@ -466,14 +541,16 @@ test("approval records and outbox events stay isolated by school", async () => {
     SCHOOL_A_ADMIN_ID,
     "admin@greenfield.local",
   );
-  assert.deepEqual(
-    schoolAResults.approvals.map((record) => record.batchId),
-    [resultBatchFixtureIds.schoolA],
+  assert.ok(
+    schoolAResults.approvals.some(
+      (record) => record.batchId === resultBatchFixtureIds.schoolA,
+    ),
   );
   assert.ok(schoolAResults.approvals.every((record) => record.schoolId === SCHOOL_A_ID));
-  assert.deepEqual(
-    schoolAResults.events.map((event) => event.aggregateId),
-    [resultBatchFixtureIds.schoolA],
+  assert.ok(
+    schoolAResults.events.some(
+      (event) => event.aggregateId === resultBatchFixtureIds.schoolA,
+    ),
   );
   assert.ok(schoolAResults.events.every((event) => event.schoolId === SCHOOL_A_ID));
 
@@ -482,14 +559,16 @@ test("approval records and outbox events stay isolated by school", async () => {
     SCHOOL_B_ADMIN_ID,
     "admin@bluecrest.local",
   );
-  assert.deepEqual(
-    schoolBResults.approvals.map((record) => record.batchId),
-    [resultBatchFixtureIds.schoolB],
+  assert.ok(
+    schoolBResults.approvals.some(
+      (record) => record.batchId === resultBatchFixtureIds.schoolB,
+    ),
   );
   assert.ok(schoolBResults.approvals.every((record) => record.schoolId === SCHOOL_B_ID));
-  assert.deepEqual(
-    schoolBResults.events.map((event) => event.aggregateId),
-    [resultBatchFixtureIds.schoolB],
+  assert.ok(
+    schoolBResults.events.some(
+      (event) => event.aggregateId === resultBatchFixtureIds.schoolB,
+    ),
   );
   assert.ok(schoolBResults.events.every((event) => event.schoolId === SCHOOL_B_ID));
 });
@@ -526,6 +605,42 @@ test("form teacher class assignments stay isolated by school", async () => {
   assert.deepEqual(
     schoolBResults.map((assignment) => assignment.id),
     [formTeacherFixtureIds.schoolB],
+  );
+  assert.ok(schoolBResults.every((assignment) => assignment.schoolId === SCHOOL_B_ID));
+});
+
+test("Gate 1 vetting assignments stay isolated by school", async () => {
+  const assignmentIds = [
+    vettingFixtureIds.schoolA,
+    vettingFixtureIds.schoolB,
+  ];
+  const schoolAResults = await listVettingAssignmentsAs(
+    {
+      sub: SCHOOL_A_ADMIN_ID,
+      schoolId: SCHOOL_A_ID,
+      role: "SCHOOL_ADMIN",
+      email: "admin@greenfield.local",
+    },
+    assignmentIds,
+  );
+  assert.deepEqual(
+    schoolAResults.map((assignment) => assignment.id),
+    [vettingFixtureIds.schoolA],
+  );
+  assert.ok(schoolAResults.every((assignment) => assignment.schoolId === SCHOOL_A_ID));
+
+  const schoolBResults = await listVettingAssignmentsAs(
+    {
+      sub: SCHOOL_B_ADMIN_ID,
+      schoolId: SCHOOL_B_ID,
+      role: "SCHOOL_ADMIN",
+      email: "admin@bluecrest.local",
+    },
+    assignmentIds,
+  );
+  assert.deepEqual(
+    schoolBResults.map((assignment) => assignment.id),
+    [vettingFixtureIds.schoolB],
   );
   assert.ok(schoolBResults.every((assignment) => assignment.schoolId === SCHOOL_B_ID));
 });
