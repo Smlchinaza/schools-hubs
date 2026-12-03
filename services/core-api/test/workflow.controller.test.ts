@@ -112,6 +112,42 @@ test("vetting rejection returns a batch to draft and records decision, audit, an
   assert.equal(state.savedEvents[0].eventType, "batch.vetting_rejected");
 });
 
+test("Gate 1 rejects an unassigned subject, class, and term scope", async () => {
+  const db = {
+    resultBatch: {
+      findFirst: async () => ({
+        id: batchId,
+        status: "PENDING_VETTING",
+        uploaderId,
+        teacherAssignment: {
+          subjectId: "subject-1",
+          classArmId: "arm-1",
+          termId: "term-1",
+        },
+      }),
+      updateMany: async () => ({ count: 1 }),
+    },
+    vettingAssignment: {
+      findFirst: async () => null,
+    },
+  };
+  const tenantContext = {
+    get client() {
+      return db;
+    },
+  } as unknown as TenantContextService;
+  const controller = new WorkflowController(tenantContext);
+
+  await assert.rejects(
+    controller.vetBatch(
+      batchId,
+      { decision: "APPROVE" },
+      { principal },
+    ),
+    ForbiddenException,
+  );
+});
+
 test("a batch uploader cannot approve their own batch", async () => {
   const state = createController("PENDING_APPROVAL");
 

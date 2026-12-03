@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import ExcelJS from "exceljs";
 import test from "node:test";
 import { ConflictException, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
@@ -193,6 +194,67 @@ test("CSV score import maps component columns and reports successful rows", asyn
       teacherAssignmentId: assignmentId,
       gradingSchemeId: schemeId,
       csv: "Admission_Number,exam\nST-001,75.5",
+    },
+    { principal },
+  );
+
+  assert.equal(result.importedCount, 1);
+  assert.equal(result.rejectedCount, 0);
+  assert.deepEqual(createdVersions[0].scores, { EXAM: 75.5 });
+});
+
+test("native XLSX score import maps component columns and reports successful rows", async () => {
+  let entryReadCount = 0;
+  const createdVersions: Record<string, unknown>[] = [];
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("Scores");
+  sheet.addRow(["Admission_Number", "Exam"]);
+  sheet.addRow(["ST-001", 75.5]);
+  const buffer = await workbook.xlsx.writeBuffer();
+  const xlsxBase64 = Buffer.from(buffer).toString("base64");
+  const db = {
+    teacherAssignment: { findFirst: async () => assignment(principal.sub) },
+    gradingScheme: { findFirst: async () => gradingScheme() },
+    resultBatch: {
+      findUnique: async () => null,
+      create: async () => ({ id: "a0000000-0000-4000-8000-00000000000a" }),
+    },
+    student: {
+      findMany: async () => [{ id: studentId, admissionNumber: "ST-001" }],
+    },
+    enrollment: { findMany: async () => [{ studentId }] },
+    resultEntry: {
+      findMany: async () => {
+        entryReadCount += 1;
+        return entryReadCount === 1
+          ? []
+          : [{ id: "b0000000-0000-4000-8000-00000000000b", studentId }];
+      },
+      createMany: async () => ({ count: 1 }),
+    },
+    resultEntryScore: {
+      createMany: async () => ({ count: 1 }),
+    },
+    resultEntryVersion: {
+      createMany: async ({ data }: { data: Record<string, unknown>[] }) => {
+        createdVersions.push(...data);
+        return { count: data.length };
+      },
+    },
+    auditLog: { create: async () => ({}) },
+  };
+  const tenantContext = {
+    get client() {
+      return db;
+    },
+  } as unknown as TenantContextService;
+  const controller = new ResultsController(tenantContext);
+
+  const result = await controller.importXlsxScores(
+    {
+      teacherAssignmentId: assignmentId,
+      gradingSchemeId: schemeId,
+      xlsxBase64,
     },
     { principal },
   );

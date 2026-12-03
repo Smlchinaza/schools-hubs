@@ -67,6 +67,13 @@ const formTeacherAssignmentSchema = z.object({
   sessionId: z.uuid(),
 });
 
+const vettingAssignmentSchema = z.object({
+  userId: z.uuid(),
+  subjectId: z.uuid(),
+  classArmId: z.uuid(),
+  termId: z.uuid(),
+});
+
 const decimalScoreSchema = z
   .number()
   .refine(
@@ -507,6 +514,100 @@ export class AcademicController {
         throw new ConflictException({
           code: "TEACHER_ASSIGNMENT_ALREADY_EXISTS",
           message: "This teacher is already assigned to this subject, class, and term.",
+        });
+      }
+      throw error;
+    }
+  }
+
+  @Get("vetting-assignments")
+  async listVettingAssignments() {
+    return this.tenantContext.client.vettingAssignment.findMany({
+      include: {
+        user: { select: { id: true, name: true, email: true, role: true } },
+        subject: { select: { id: true, name: true, code: true } },
+        classArm: {
+          select: {
+            id: true,
+            name: true,
+            schoolClass: { select: { id: true, name: true } },
+          },
+        },
+        term: {
+          select: {
+            id: true,
+            name: true,
+            sequence: true,
+            session: { select: { id: true, name: true } },
+          },
+        },
+      },
+      orderBy: [{ termId: "asc" }, { classArmId: "asc" }, { subjectId: "asc" }],
+    });
+  }
+
+  @Post("vetting-assignments")
+  async createVettingAssignment(
+    @Body() body: unknown,
+    @Req() request: { principal: AuthPrincipal },
+  ) {
+    const data = parseBody(vettingAssignmentSchema, body);
+    const schoolId = request.principal.schoolId!;
+    const db = this.tenantContext.client;
+    const [user, subject, classArm, term] = await Promise.all([
+      db.user.findFirst({
+        where: { id: data.userId, isActive: true, deletedAt: null },
+        select: { id: true, role: true },
+      }),
+      db.subject.findFirst({
+        where: { id: data.subjectId, deletedAt: null },
+        select: { id: true },
+      }),
+      db.classArm.findFirst({
+        where: { id: data.classArmId, deletedAt: null },
+        select: { id: true },
+      }),
+      db.academicTerm.findFirst({
+        where: { id: data.termId, deletedAt: null },
+        select: { id: true },
+      }),
+    ]);
+    if (
+      !user ||
+      (user.role !== "EXAM_OFFICER" && user.role !== "HOD") ||
+      !subject ||
+      !classArm ||
+      !term
+    ) {
+      throw new NotFoundException({
+        code: "VETTING_ASSIGNMENT_REFERENCE_NOT_FOUND",
+        message: "An active Exam Officer or HOD and scoped academic references are required.",
+      });
+    }
+    try {
+      const assignment = await db.vettingAssignment.create({
+        data: { schoolId, ...data },
+      });
+      await db.auditLog.create({
+        data: {
+          schoolId,
+          actorId: request.principal.sub,
+          action: "academic.vetting_assignment.created",
+          metadata: {
+            assignmentId: assignment.id,
+            userId: assignment.userId,
+            subjectId: assignment.subjectId,
+            classArmId: assignment.classArmId,
+            termId: assignment.termId,
+          },
+        },
+      });
+      return assignment;
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictException({
+          code: "VETTING_ASSIGNMENT_ALREADY_EXISTS",
+          message: "This officer is already assigned to this subject, class arm, and term.",
         });
       }
       throw error;

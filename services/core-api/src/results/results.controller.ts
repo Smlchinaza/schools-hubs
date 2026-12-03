@@ -26,6 +26,7 @@ import {
 } from "../people/csv";
 import { TenantContextService } from "../tenant/tenant-context.service";
 import { scoreEntry } from "./scoring";
+import { parseXlsx, XlsxSyntaxError } from "./xlsx";
 
 const manualRequestSchema = z.object({
   teacherAssignmentId: z.uuid(),
@@ -38,6 +39,17 @@ const csvRequestSchema = z.object({
   gradingSchemeId: z.uuid(),
   csv: z.string().min(1).max(1_000_000),
 });
+
+const xlsxRequestSchema = z.object({
+  teacherAssignmentId: z.uuid(),
+  gradingSchemeId: z.uuid(),
+  xlsxBase64: z.string().min(1).max(10_000_000).optional(),
+  base64: z.string().min(1).max(10_000_000).optional(),
+  xlsx: z.string().min(1).max(10_000_000).optional(),
+}).refine(
+  (value) => Boolean(value.xlsxBase64 || value.base64 || value.xlsx),
+  { message: "Provide xlsxBase64, base64, or xlsx.", path: ["xlsxBase64"] },
+);
 
 const manualEntrySchema = z.object({
   admissionNumber: z.string().trim().min(1).max(100),
@@ -233,6 +245,106 @@ export class ResultsController {
       parsedRequest.data.gradingSchemeId,
       rows,
       "csv",
+    );
+  }
+
+  @Post("import/xlsx")
+  async importXlsxScores(
+    @Body() body: unknown,
+    @Req() request: { principal: AuthPrincipal },
+  ) {
+    const parsedRequest = xlsxRequestSchema.safeParse(body);
+    if (!parsedRequest.success) {
+      throw validationException(parsedRequest.error);
+    }
+    const context = await this.loadContext(
+      request.principal,
+      parsedRequest.data.teacherAssignmentId,
+      parsedRequest.data.gradingSchemeId,
+    );
+    const base64 =
+      parsedRequest.data.xlsxBase64 ??
+      parsedRequest.data.base64 ??
+      parsedRequest.data.xlsx;
+    if (!base64) {
+      throw new UnprocessableEntityException({
+        code: "VALIDATION_ERROR",
+        message: "An XLSX workbook is required.",
+      });
+    }
+    let workbook;
+    try {
+      workbook = await parseXlsx(base64);
+    } catch (error) {
+      if (error instanceof XlsxSyntaxError) {
+        throw new UnprocessableEntityException({
+          code: "INVALID_XLSX",
+          message: error.message,
+        });
+      }
+      throw error;
+    }
+    if (workbook.records.length === 0 || workbook.records.length > 5_000) {
+      throw new UnprocessableEntityException({
+        code: "XLSX_ROW_LIMIT",
+        message: "XLSX must contain between 1 and 5,000 score rows.",
+      });
+    }
+
+    const expectedHeaders = [
+      "admission_number",
+      ...context.scheme.components.map((component) => component.code.toLowerCase()),
+    ];
+    const missingHeaders = expectedHeaders.filter(
+      (header) => !workbook.headers.includes(header),
+    );
+    const unexpectedHeaders = workbook.headers.filter(
+      (header) => !expectedHeaders.includes(header),
+    );
+    if (missingHeaders.length || unexpectedHeaders.length) {
+      throw new UnprocessableEntityException({
+        code: "INVALID_XLSX_HEADERS",
+        missingHeaders,
+        unexpectedHeaders,
+      });
+    }
+    const indexes = new Map(
+      workbook.headers.map((header, index) => [header, index]),
+    );
+    const admissionNumberIndex = indexes.get("admission_number");
+    const scoreColumnIndexes = context.scheme.components.map((component) => {
+      const index = indexes.get(component.code.toLowerCase());
+      if (index === undefined) {
+        throw new InternalServerErrorException(
+          "A validated XLSX assessment component header could not be resolved.",
+        );
+      }
+      return { component, index };
+    });
+    if (admissionNumberIndex === undefined) {
+      throw new InternalServerErrorException(
+        "A validated XLSX admission-number header could not be resolved.",
+      );
+    }
+    const rows: RowInput[] = workbook.records.map((record, index) => ({
+      row: index + 1,
+      line: record.line,
+      values: {
+        admissionNumber: record.values[admissionNumberIndex],
+        scores: Object.fromEntries(
+          scoreColumnIndexes.map(({ component, index: columnIndex }) => [
+            component.code,
+            csvScoreValue(record.values[columnIndex]),
+          ]),
+        ),
+      },
+    }));
+    return this.submitRows(
+      request.principal,
+      parsedRequest.data.teacherAssignmentId,
+      parsedRequest.data.gradingSchemeId,
+      rows,
+      "xlsx",
     );
   }
 
@@ -463,7 +575,7 @@ export class ResultsController {
     teacherAssignmentId: string,
     gradingSchemeId: string,
     rows: RowInput[],
-    source: "manual" | "csv",
+    source: "manual" | "csv" | "xlsx",
   ) {
     const schoolId = principal.schoolId!;
     const db = this.tenantContext.client;
@@ -837,7 +949,7 @@ export class ResultsController {
     schoolId: string,
     actorId: string,
     batchId: string | null,
-    source: "manual" | "csv",
+    source: "manual" | "csv" | "xlsx",
     importedCount: number,
     rejectedCount: number,
   ) {
@@ -845,7 +957,10 @@ export class ResultsController {
       data: {
         schoolId,
         actorId,
-        action: source === "manual" ? "results.entries.entered" : "results.entries.imported",
+        action:
+          source === "manual"
+            ? "results.entries.entered"
+            : "results.entries.imported",
         metadata: { batchId, importedCount, rejectedCount, source },
       },
     });

@@ -19,6 +19,7 @@
     "@prisma/client": "^6.16.2",
     "argon2": "^0.45.2",
     "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
     "jose": "^6.2.18",
     "pdfkit": "^0.21.0",
     "reflect-metadata": "^0.2.2",

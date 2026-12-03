@@ -49,6 +49,7 @@ model School {
   subjects               Subject[]
   teacherAssignments     TeacherAssignment[]
   formTeacherAssignments FormTeacherAssignment[]
+  vettingAssignments     VettingAssignment[]
   gradingSchemes         GradingScheme[]
   resultBatches          ResultBatch[]
   resultEntries          ResultEntry[]
@@ -77,6 +78,7 @@ model User {
   uploadedResultBatches ResultBatch[]
   resultEntryVersions   ResultEntryVersion[]
   resultBatchDecisions  ApprovalRecord[]      @relation("ResultBatchDecisionActor")
+  vettingAssignments    VettingAssignment[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -145,6 +147,7 @@ model AcademicTerm {
   updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
   session            AcademicSession     @relation(fields: [schoolId, sessionId], references: [schoolId, id], onDelete: Cascade)
   teacherAssignments TeacherAssignment[]
+  vettingAssignments VettingAssignment[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, sessionId, sequence])
@@ -180,6 +183,7 @@ model ClassArm {
   enrollments            Enrollment[]
   teacherAssignments     TeacherAssignment[]
   formTeacherAssignments FormTeacherAssignment[]
+  vettingAssignments     VettingAssignment[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, classId, name])
@@ -237,6 +241,7 @@ model Subject {
   updatedAt   DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
   school      School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   assignments TeacherAssignment[]
+  vettingAssignments VettingAssignment[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, name])
@@ -303,6 +308,27 @@ model FormTeacherAssignment {
   @@unique([schoolId, classArmId, sessionId])
   @@index([schoolId, teacherId, sessionId])
   @@map("form_teacher_assignments")
+}
+
+model VettingAssignment {
+  id         String       @id @default(uuid()) @db.Uuid
+  schoolId   String       @map("school_id") @db.Uuid
+  userId     String       @map("user_id") @db.Uuid
+  subjectId  String       @map("subject_id") @db.Uuid
+  classArmId String       @map("class_arm_id") @db.Uuid
+  termId     String       @map("term_id") @db.Uuid
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  school     School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  user       User         @relation(fields: [schoolId, userId], references: [schoolId, id], onDelete: Cascade)
+  subject    Subject      @relation(fields: [schoolId, subjectId], references: [schoolId, id], onDelete: Cascade)
+  classArm   ClassArm     @relation(fields: [schoolId, classArmId], references: [schoolId, id], onDelete: Cascade)
+  term       AcademicTerm @relation(fields: [schoolId, termId], references: [schoolId, id], onDelete: Cascade)
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, userId, subjectId, classArmId, termId], map: "vetting_assignments_scope_key")
+  @@index([schoolId, userId])
+  @@index([schoolId, termId, classArmId, subjectId])
+  @@map("vetting_assignments")
 }
 
 model GradingScheme {

@@ -89,9 +89,30 @@ export class WorkflowController {
 
   @Get("vetting/queue")
   @Roles("EXAM_OFFICER", "HOD")
-  getVettingQueue() {
-    return this.tenantContext.client.resultBatch.findMany({
-      where: { status: "PENDING_VETTING" },
+  async getVettingQueue(@Req() request: { principal: AuthPrincipal }) {
+    const db = this.tenantContext.client;
+    let where: Record<string, unknown> = { status: "PENDING_VETTING" };
+    if (typeof db.vettingAssignment?.findMany === "function") {
+      const scopes = await db.vettingAssignment.findMany({
+        where: { userId: request.principal.sub },
+        select: { subjectId: true, classArmId: true, termId: true },
+      });
+      if (scopes.length === 0) {
+        return [];
+      }
+      where = {
+        status: "PENDING_VETTING",
+        OR: scopes.map((scope) => ({
+          teacherAssignment: {
+            subjectId: scope.subjectId,
+            classArmId: scope.classArmId,
+            termId: scope.termId,
+          },
+        })),
+      };
+    }
+    return db.resultBatch.findMany({
+      where,
       include: {
         teacherAssignment: {
           include: {
@@ -134,7 +155,14 @@ export class WorkflowController {
     }
     const batch = await this.tenantContext.client.resultBatch.findFirst({
       where: { id },
-      select: { id: true, status: true, uploaderId: true },
+      select: {
+        id: true,
+        status: true,
+        uploaderId: true,
+        teacherAssignment: {
+          select: { subjectId: true, classArmId: true, termId: true },
+        },
+      },
     });
     if (!batch) {
       throw new NotFoundException({
@@ -143,6 +171,7 @@ export class WorkflowController {
       });
     }
     this.assertNotUploader(batch.uploaderId, request.principal);
+    await this.assertGate1Scope(batch, request.principal);
     return this.transition(
       batch.id,
       batch.status,
@@ -306,6 +335,40 @@ export class WorkflowController {
     if (uploaderId === principal.sub) {
       throw new ForbiddenException(
         "A user cannot approve a result batch they uploaded.",
+      );
+    }
+  }
+
+  private async assertGate1Scope(
+    batch: {
+      teacherAssignment: {
+        subjectId: string;
+        classArmId: string;
+        termId: string;
+      };
+    },
+    principal: AuthPrincipal,
+  ) {
+    const db = this.tenantContext.client as typeof this.tenantContext.client & {
+      vettingAssignment?: {
+        findFirst: (args: unknown) => Promise<unknown>;
+      };
+    };
+    if (typeof db.vettingAssignment?.findFirst !== "function") {
+      return;
+    }
+    const scope = await db.vettingAssignment.findFirst({
+      where: {
+        userId: principal.sub,
+        subjectId: batch.teacherAssignment.subjectId,
+        classArmId: batch.teacherAssignment.classArmId,
+        termId: batch.teacherAssignment.termId,
+      },
+      select: { id: true },
+    });
+    if (!scope) {
+      throw new ForbiddenException(
+        "This officer is not assigned to vet the batch's subject, class, and term.",
       );
     }
   }
