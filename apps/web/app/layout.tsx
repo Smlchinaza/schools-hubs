@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Schools Hubs",
-  description: "School results management platform",
+  title: "Results Management | Schools Hubs",
+  description: "Import, review, and submit school assessment results.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
