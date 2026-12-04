@@ -358,7 +358,7 @@ pnpm dev
 
 `DATABASE_URL` must use `schools_hubs_app`, a non-superuser role. The SQL setup runs automatically for a new database volume; the `exec` command also applies it to an existing local volume and transfers existing schema objects to the app role. Run `pnpm test:integration` after migrations and seeding to verify the API tenant context and PostgreSQL RLS together. The integration test deliberately requires `TEST_DATABASE_URL` so it cannot accidentally run against the database configured for the app.
 
-The web app proxies `/api/*` requests to `CORE_API_URL` (defaults to `http://localhost:3001`) so browser requests stay same-origin. Its Results workspace supports CSV and XLSX imports with `admission_number` plus the grading scheme component codes as headers, followed by editable draft review and submission for vetting.
+The web app proxies `/api/*` requests to `CORE_API_URL` so browser requests stay same-origin. Local development defaults to `http://localhost:3001`; production builds require `CORE_API_URL` to be set to the deployed core API origin (for example, in the Vercel web project's Environment Variables) before building and deploying. Its Results workspace supports CSV and XLSX imports with `admission_number` plus the grading scheme component codes as headers, followed by editable draft review and submission for vetting.
 
 ```bash
 pnpm install
