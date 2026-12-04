@@ -3,6 +3,7 @@ import {
   ConflictException,
   Controller,
   Get,
+  Inject,
   NotFoundException,
   Param,
   Post,
@@ -24,7 +25,10 @@ const linkAccountSchema = z.object({ userId: z.uuid() });
 @UseGuards(AuthGuard, RolesGuard)
 @Roles("SCHOOL_ADMIN")
 export class PeopleController {
-  constructor(private readonly tenantContext: TenantContextService) {}
+  constructor(
+    @Inject(TenantContextService)
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   @Get("teachers")
   async listTeachers() {

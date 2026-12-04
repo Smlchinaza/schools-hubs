@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Inject,
   Param,
   Query,
   Req,
@@ -30,6 +31,7 @@ function parseUuid(value: string, field: string): string {
 @UseGuards(AuthGuard, RolesGuard)
 export class PublishedResultsController {
   constructor(
+    @Inject(PublishedResultsService)
     private readonly publishedResults: PublishedResultsService,
   ) {}
 

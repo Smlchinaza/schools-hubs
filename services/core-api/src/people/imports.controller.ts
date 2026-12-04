@@ -3,6 +3,7 @@ import {
   ConflictException,
   Controller,
   InternalServerErrorException,
+  Inject,
   Post,
   Req,
   UnprocessableEntityException,
@@ -126,7 +127,10 @@ function isUniqueConstraintError(error: unknown): boolean {
 @UseGuards(AuthGuard, RolesGuard)
 @Roles("SCHOOL_ADMIN")
 export class ImportsController {
-  constructor(private readonly tenantContext: TenantContextService) {}
+  constructor(
+    @Inject(TenantContextService)
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   @Post("students")
   async importStudents(

@@ -1,6 +1,7 @@
 import {
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
@@ -34,7 +35,10 @@ export type PublishedStudentReport = {
 
 @Injectable()
 export class PublishedResultsService {
-  constructor(private readonly tenantContext: TenantContextService) {}
+  constructor(
+    @Inject(TenantContextService)
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   async getStudentReport(
     studentId: string,

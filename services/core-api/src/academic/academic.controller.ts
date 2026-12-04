@@ -3,6 +3,7 @@ import {
   ConflictException,
   Controller,
   Get,
+  Inject,
   NotFoundException,
   Param,
   Post,
@@ -188,7 +189,10 @@ function isUniqueConstraintError(error: unknown): boolean {
 @UseGuards(AuthGuard, RolesGuard)
 @Roles("SCHOOL_ADMIN")
 export class AcademicController {
-  constructor(private readonly tenantContext: TenantContextService) {}
+  constructor(
+    @Inject(TenantContextService)
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   @Get("sessions")
   async listSessions() {

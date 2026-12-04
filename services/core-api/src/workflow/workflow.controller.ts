@@ -4,6 +4,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  Inject,
   NotFoundException,
   Param,
   Post,
@@ -53,7 +54,10 @@ function parseBatchId(value: string): string {
 @Controller("api/v1/workflow")
 @UseGuards(AuthGuard, RolesGuard)
 export class WorkflowController {
-  constructor(private readonly tenantContext: TenantContextService) {}
+  constructor(
+    @Inject(TenantContextService)
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   @Post("batches/:batchId/submit")
   @Roles("SCHOOL_ADMIN", "SUBJECT_TEACHER")

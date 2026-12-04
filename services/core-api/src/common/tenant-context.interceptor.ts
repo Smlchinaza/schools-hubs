@@ -2,6 +2,7 @@ import {
   CallHandler,
   ExecutionContext,
   ForbiddenException,
+  Inject,
   Injectable,
   NestInterceptor,
 } from "@nestjs/common";
@@ -11,7 +12,10 @@ import { TenantContextService } from "../tenant/tenant-context.service";
 
 @Injectable()
 export class TenantContextInterceptor implements NestInterceptor {
-  constructor(private readonly tenantContext: TenantContextService) {}
+  constructor(
+    @Inject(TenantContextService)
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   intercept<T>(context: ExecutionContext, next: CallHandler<T>): Observable<T> {
     const request = context.switchToHttp().getRequest<{

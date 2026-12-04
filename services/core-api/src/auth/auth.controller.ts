@@ -1,4 +1,4 @@
-import { Body, Controller, Post, UnauthorizedException } from "@nestjs/common";
+import { Body, Controller, Inject, Post, UnauthorizedException } from "@nestjs/common";
 import { z } from "zod";
 import { AuthService } from "./auth.service";
 
@@ -15,7 +15,7 @@ const refreshSchema = z.object({
 
 @Controller("api/v1/auth")
 export class AuthController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(@Inject(AuthService) private readonly auth: AuthService) {}
 
   @Post("login")
   async login(@Body() body: unknown) {

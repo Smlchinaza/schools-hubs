@@ -4,6 +4,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  Inject,
   InternalServerErrorException,
   NotFoundException,
   Param,
@@ -125,7 +126,10 @@ function rowValidationError(
 @UseGuards(AuthGuard, RolesGuard)
 @Roles("SCHOOL_ADMIN", "SUBJECT_TEACHER")
 export class ResultsController {
-  constructor(private readonly tenantContext: TenantContextService) {}
+  constructor(
+    @Inject(TenantContextService)
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   @Post("entries")
   async enterManualScores(

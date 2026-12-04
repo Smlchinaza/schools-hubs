@@ -1,4 +1,4 @@
-import { Body, Controller, Post, Req, UnprocessableEntityException, UseGuards } from "@nestjs/common";
+import { Body, Controller, Inject, Post, Req, UnprocessableEntityException, UseGuards } from "@nestjs/common";
 import argon2 from "argon2";
 import { z } from "zod";
 import { AuthGuard } from "../auth/auth.guard";
@@ -18,7 +18,10 @@ const onboardingSchema = z.object({
 @Controller("api/v1/schools")
 @UseGuards(AuthGuard, RolesGuard)
 export class SchoolController {
-  constructor(private readonly tenantContext: TenantContextService) {}
+  constructor(
+    @Inject(TenantContextService)
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   @Post()
   @Roles("PLATFORM_ADMIN")

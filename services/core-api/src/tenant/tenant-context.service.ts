@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException } from "@nestjs/common";
+import { Inject, Injectable, UnauthorizedException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { PrismaService } from "../prisma/prisma.service";
@@ -8,7 +8,7 @@ export class TenantContextService {
   private readonly transactionStorage =
     new AsyncLocalStorage<Prisma.TransactionClient>();
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
   get client(): Prisma.TransactionClient {
     const tx = this.transactionStorage.getStore();

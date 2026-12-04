@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException } from "@nestjs/common";
+import { Inject, Injectable, UnauthorizedException } from "@nestjs/common";
 import { Prisma, User } from "@prisma/client";
 import argon2 from "argon2";
 import { createHash, randomUUID } from "node:crypto";
@@ -13,7 +13,10 @@ type LoginInput = {
 
 @Injectable()
 export class AuthService {
-  constructor(private readonly tenantContext: TenantContextService) {}
+  constructor(
+    @Inject(TenantContextService)
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   private accessSecret() {
     return process.env.JWT_ACCESS_SECRET ?? "local-development-access-secret";
