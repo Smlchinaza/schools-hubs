@@ -2,12 +2,21 @@
 
 import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
+type StaffRole =
+  | "SCHOOL_ADMIN"
+  | "SUBJECT_TEACHER"
+  | "EXAM_OFFICER"
+  | "HOD";
+
 type Session = {
   accessToken: string;
+  userId: string;
+  role: StaffRole;
 };
 
 type Assignment = {
   id: string;
+  teacher?: { name: string };
   subject: { name: string };
   classArm: { name: string; schoolClass: { name: string } };
   term: { name: string; session: { name: string } };
@@ -48,12 +57,48 @@ type BatchEntry = {
 type DraftBatch = {
   id: string;
   status: string;
+  uploaderId: string;
   entries: BatchEntry[];
   teacherAssignment: Assignment;
   gradingScheme: GradingScheme;
 };
 
+type WorkflowMode = "vetting" | "approval" | "publishing";
+
+type WorkflowQueueItem = {
+  id: string;
+  status: string;
+  createdAt: string;
+  uploaderId: string;
+  teacherAssignment: Assignment;
+  _count: { entries: number };
+};
+
+type DecisionPrompt = {
+  mode: "vetting" | "approval";
+  decision: "APPROVE" | "REJECT";
+};
+
 type ApiError = { message?: string; code?: string };
+
+function getStaffIdentity(accessToken: string): Pick<Session, "userId" | "role"> {
+  const encodedPayload = accessToken.split(".")[1];
+  if (!encodedPayload) throw new Error("The sign-in response did not contain a valid access token.");
+  try {
+    const unpadded = encodedPayload.replace(/-/g, "+").replace(/_/g, "/");
+    const base64 = unpadded.padEnd(Math.ceil(unpadded.length / 4) * 4, "=");
+    const payload = JSON.parse(atob(base64)) as { sub?: unknown; role?: unknown };
+    const roles: StaffRole[] = ["SCHOOL_ADMIN", "SUBJECT_TEACHER", "EXAM_OFFICER", "HOD"];
+    const role = roles.find((candidate) => candidate === payload.role);
+    if (typeof payload.sub !== "string" || !role) {
+      throw new Error("Your account does not have a supported staff role.");
+    }
+    return { userId: payload.sub, role };
+  } catch (cause) {
+    if (cause instanceof Error && cause.message.includes("supported staff role")) throw cause;
+    throw new Error("The sign-in response could not be read.");
+  }
+}
 
 const api = async <T,>(
   path: string,
@@ -117,6 +162,11 @@ export default function Home() {
   const [password, setPassword] = useState("");
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [schemes, setSchemes] = useState<GradingScheme[]>([]);
+  const [queues, setQueues] = useState<Record<WorkflowMode, WorkflowQueueItem[]>>({
+    vetting: [],
+    approval: [],
+    publishing: [],
+  });
   const [assignmentId, setAssignmentId] = useState("");
   const [schemeId, setSchemeId] = useState("");
   const [batch, setBatch] = useState<DraftBatch | null>(null);
@@ -124,14 +174,45 @@ export default function Home() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [activeTab, setActiveTab] = useState<"import" | "review">("import");
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState<"import" | "review" | WorkflowMode>("import");
+  const [batchMode, setBatchMode] = useState<"draft" | WorkflowMode>("draft");
   const [editEntry, setEditEntry] = useState<BatchEntry | null>(null);
   const [editScores, setEditScores] = useState<Record<string, string>>({});
   const [editReason, setEditReason] = useState("");
+  const [decisionPrompt, setDecisionPrompt] = useState<DecisionPrompt | null>(null);
+  const [decisionReason, setDecisionReason] = useState("");
   const [query, setQuery] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const selectedAssignment = assignments.find((item) => item.id === assignmentId);
   const selectedScheme = schemes.find((item) => item.id === schemeId);
+  const canImport = session?.role === "SCHOOL_ADMIN" || session?.role === "SUBJECT_TEACHER";
+  const queueMode: WorkflowMode | null =
+    activeTab === "vetting"
+      ? "vetting"
+      : activeTab === "approval"
+        ? "approval"
+        : activeTab === "publishing"
+          ? "publishing"
+          : null;
+  const isWorkflowTab = queueMode !== null;
+  const queueItems = queueMode ? queues[queueMode] : [];
+  const pageTitle =
+    activeTab === "review"
+      ? "Draft review"
+      : activeTab === "vetting"
+        ? "Vetting queue"
+        : activeTab === "approval"
+          ? "Approval queue"
+          : activeTab === "publishing"
+            ? "Ready to publish"
+            : "Import results";
+  const roleLabel = {
+    SCHOOL_ADMIN: "School administrator",
+    SUBJECT_TEACHER: "Subject teacher",
+    EXAM_OFFICER: "Exam officer",
+    HOD: "Head of department",
+  }[session?.role ?? "SCHOOL_ADMIN"];
 
   const filteredEntries = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -140,22 +221,68 @@ export default function Home() {
     );
   }, [batch, query]);
 
+  const filteredQueue = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return queueItems.filter((item) =>
+      [
+        item.teacherAssignment.subject.name,
+        item.teacherAssignment.classArm.schoolClass.name,
+        item.teacherAssignment.classArm.name,
+        item.teacherAssignment.term.name,
+        item.teacherAssignment.teacher?.name ?? "",
+      ].join(" ").toLowerCase().includes(term),
+    );
+  }, [queueItems, query]);
+
   useEffect(() => {
     if (!session) return;
     let active = true;
-    Promise.all([
-      api<Assignment[]>("/api/v1/academic/teacher-assignments", session.accessToken),
-      api<GradingScheme[]>("/api/v1/academic/grading-schemes", session.accessToken),
-    ])
-      .then(([nextAssignments, nextSchemes]) => {
+    setWorkspaceLoading(true);
+    const requests: Array<Promise<void>> = [];
+    if (session.role === "SCHOOL_ADMIN" || session.role === "SUBJECT_TEACHER") {
+      requests.push(
+        Promise.all([
+          api<Assignment[]>("/api/v1/academic/teacher-assignments", session.accessToken),
+          api<GradingScheme[]>("/api/v1/academic/grading-schemes", session.accessToken),
+        ]).then(([nextAssignments, nextSchemes]) => {
+          if (!active) return;
+          setAssignments(nextAssignments);
+          setSchemes(nextSchemes);
+          if (nextAssignments.length) setAssignmentId(nextAssignments[0].id);
+          if (nextSchemes.length) setSchemeId(nextSchemes[0].id);
+        }),
+      );
+    }
+    if (session.role === "EXAM_OFFICER" || session.role === "HOD") {
+      requests.push(
+        api<WorkflowQueueItem[]>("/api/v1/workflow/vetting/queue", session.accessToken)
+          .then((items) => {
+            if (active) setQueues((current) => ({ ...current, vetting: items }));
+          }),
+      );
+    }
+    if (session.role === "SCHOOL_ADMIN") {
+      requests.push(
+        Promise.all([
+          api<WorkflowQueueItem[]>("/api/v1/workflow/approvals/queue", session.accessToken),
+          api<WorkflowQueueItem[]>("/api/v1/workflow/publishing/queue", session.accessToken),
+        ]).then(([approval, publishing]) => {
+          if (active) setQueues((current) => ({ ...current, approval, publishing }));
+        }),
+      );
+    }
+    Promise.all(requests)
+      .then(() => {
         if (!active) return;
-        setAssignments(nextAssignments);
-        setSchemes(nextSchemes);
-        if (nextAssignments.length) setAssignmentId(nextAssignments[0].id);
-        if (nextSchemes.length) setSchemeId(nextSchemes[0].id);
+        if (session.role === "EXAM_OFFICER" || session.role === "HOD") {
+          setActiveTab("vetting");
+        }
       })
       .catch((cause: unknown) => {
         if (active) setError(cause instanceof Error ? cause.message : "Could not load school data.");
+      })
+      .finally(() => {
+        if (active) setWorkspaceLoading(false);
       });
     return () => { active = false; };
   }, [session]);
@@ -165,11 +292,11 @@ export default function Home() {
     setBusy(true);
     setError("");
     try {
-      const result = await api<Session>("/api/v1/auth/login", undefined, {
+      const result = await api<{ accessToken: string }>("/api/v1/auth/login", undefined, {
         method: "POST",
         body: JSON.stringify({ email, password, deviceName: "Schools Hubs Web" }),
       });
-      setSession(result);
+      setSession({ accessToken: result.accessToken, ...getStaffIdentity(result.accessToken) });
       setPassword("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Sign-in failed.");
@@ -178,11 +305,23 @@ export default function Home() {
     }
   };
 
-  const loadBatch = async (id: string) => {
+  const loadBatch = async (id: string, mode: "draft" | WorkflowMode = "draft") => {
     if (!session) return;
     const result = await api<DraftBatch>(`/api/v1/results/batches/${id}`, session.accessToken);
     setBatch(result);
-    setActiveTab("review");
+    setBatchMode(mode);
+    setActiveTab(mode === "draft" ? "review" : mode);
+  };
+
+  const refreshQueue = async (mode: WorkflowMode) => {
+    if (!session) return;
+    const path = {
+      vetting: "/api/v1/workflow/vetting/queue",
+      approval: "/api/v1/workflow/approvals/queue",
+      publishing: "/api/v1/workflow/publishing/queue",
+    }[mode];
+    const items = await api<WorkflowQueueItem[]>(path, session.accessToken);
+    setQueues((current) => ({ ...current, [mode]: items }));
   };
 
   const processFile = async (file?: File) => {
@@ -300,6 +439,94 @@ export default function Home() {
     }
   };
 
+  const openQueueBatch = async (item: WorkflowQueueItem, mode: WorkflowMode) => {
+    setBusy(true);
+    setError("");
+    try {
+      await loadBatch(item.id, mode);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The result batch could not be opened.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const decideBatch = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!session || !batch || !decisionPrompt) return;
+    const reason = decisionReason.trim();
+    if (decisionPrompt.decision === "REJECT" && reason.length < 5) {
+      setError("Enter a rejection reason of at least 5 characters.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const path = `/api/v1/workflow/batches/${batch.id}/${decisionPrompt.mode === "vetting" ? "vet" : "approve"}`;
+      const result = await api<{ status: string }>(path, session.accessToken, {
+        method: "POST",
+        body: JSON.stringify({
+          decision: decisionPrompt.decision,
+          ...(reason ? { reason } : {}),
+        }),
+      });
+      setBatch({ ...batch, status: result.status });
+      setDecisionPrompt(null);
+      setDecisionReason("");
+      setNotice(
+        decisionPrompt.decision === "REJECT"
+          ? "The batch was returned to draft with your reason recorded."
+          : decisionPrompt.mode === "vetting"
+            ? "Vetting approved. The batch is now waiting for School Admin approval."
+            : "The batch was approved and is ready to publish.",
+      );
+      try {
+        await refreshQueue(decisionPrompt.mode);
+        if (result.status === "APPROVED") await refreshQueue("publishing");
+      } catch {
+        setError("Your decision was saved, but the queue could not refresh. Reload it to confirm the latest status.");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The workflow decision could not be saved.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const publishBatch = async () => {
+    if (!session || !batch) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ status: string }>(
+        `/api/v1/workflow/batches/${batch.id}/publish`,
+        session.accessToken,
+        { method: "POST" },
+      );
+      setBatch({ ...batch, status: result.status });
+      setNotice("Results published successfully.");
+      try {
+        await refreshQueue("publishing");
+      } catch {
+        setError("Results were published, but the queue could not refresh. Reload it to confirm the latest status.");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The results could not be published.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const showQueue = (mode: WorkflowMode) => {
+    setBatch(null);
+    setActiveTab(mode);
+    setError("");
+    setNotice("");
+    void refreshQueue(mode).catch((cause: unknown) => {
+      setError(cause instanceof Error ? cause.message : "The queue could not be refreshed.");
+    });
+  };
+
   if (!session) {
     return (
       <main className="login-shell">
@@ -333,36 +560,35 @@ export default function Home() {
         <a className="brand" href="#" aria-label="Schools Hubs home"><span className="brand-mark">S<span>H</span></span><span>schools<span className="brand-light">hubs</span></span></a>
         <div className="school-switch"><span className="school-avatar">S</span><span><strong>Your school</strong><small>School workspace</small></span><span className="chevron">⌄</span></div>
         <p className="nav-label">WORKSPACE</p>
-        <nav className="side-nav">
-          <button><Icon name="grid" /> Overview</button>
-          <button><Icon name="users" /> Students</button>
-          <button><Icon name="book" /> Academics</button>
-          <button className="selected"><Icon name="chart" /> Results <span className="nav-dot" /></button>
-        </nav>
-        <p className="nav-label nav-label-lower">MANAGE</p>
-        <nav className="side-nav">
-          <button><Icon name="settings" /> Settings</button>
+        <nav className="side-nav" aria-label="Results workspace">
+          {canImport && <button className={activeTab === "import" || activeTab === "review" ? "selected" : ""} onClick={() => { setBatch(null); setActiveTab("import"); }}><Icon name="chart" /> Import & drafts</button>}
+          {(session.role === "EXAM_OFFICER" || session.role === "HOD") && <button className={activeTab === "vetting" ? "selected" : ""} onClick={() => showQueue("vetting")}><Icon name="check" /> Vetting queue<span className="nav-count">{queues.vetting.length}</span></button>}
+          {session.role === "SCHOOL_ADMIN" && <>
+            <button className={activeTab === "approval" ? "selected" : ""} onClick={() => showQueue("approval")}><Icon name="check" /> Approval queue<span className="nav-count">{queues.approval.length}</span></button>
+            <button className={activeTab === "publishing" ? "selected" : ""} onClick={() => showQueue("publishing")}><Icon name="chart" /> Ready to publish<span className="nav-count">{queues.publishing.length}</span></button>
+          </>}
         </nav>
         <div className="sidebar-bottom">
           <div className="help-card"><span className="help-spark">✳</span><strong>Need a hand?</strong><small>Visit the help centre for tips and guides.</small><button>Get support <Icon name="arrow" size={15} /></button></div>
           <button className="profile" onClick={() => { setSession(null); setBatch(null); setAssignments([]); setSchemes([]); }}>
-            <span className="profile-avatar">{email.slice(0, 1).toUpperCase() || "A"}</span><span className="profile-text"><strong>{email || "School admin"}</strong><small>School administrator</small></span><Icon name="logout" size={17} />
+            <span className="profile-avatar">{email.slice(0, 1).toUpperCase() || "A"}</span><span className="profile-text"><strong>{email || "Staff account"}</strong><small>{roleLabel}</small></span><Icon name="logout" size={17} />
           </button>
         </div>
       </aside>
       <main className="main-panel">
-        <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> Results <span>/</span> <strong>{activeTab === "review" && batch ? "Draft review" : "Import results"}</strong></div><div className="top-actions"><span className="term-indicator"><span className="green-dot" /> {selectedAssignment ? `${selectedAssignment.term.session.name} Academic session` : "School academic session"}</span><button aria-label="Notifications" className="icon-button"><Icon name="bell" /></button><span className="top-avatar">{email.slice(0, 1).toUpperCase() || "A"}</span></div></header>
+        <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> Results <span>/</span> <strong>{pageTitle}</strong></div><div className="top-actions"><span className="term-indicator"><span className="green-dot" /> {selectedAssignment ? `${selectedAssignment.term.session.name} Academic session` : "School academic session"}</span><span className="top-avatar">{email.slice(0, 1).toUpperCase() || "A"}</span></div></header>
         <div className="content">
-          <div className="page-heading"><div><p className="eyebrow">ASSESSMENT WORKSPACE</p><h1>Results management</h1><p className="subtitle">Bring your marks in, check every score, and move results forward with confidence.</p></div><button className="button button-quiet" onClick={() => fileInput.current?.click()}><Icon name="upload" size={17} /> Import scores</button></div>
+          <div className="page-heading"><div><p className="eyebrow">ASSESSMENT WORKSPACE</p><h1>{activeTab === "review" && batch ? "Review draft scores" : pageTitle}</h1><p className="subtitle">{isWorkflowTab ? "Review assigned result batches and record a clear decision." : "Bring your marks in, check every score, and move results forward with confidence."}</p></div>{canImport && !isWorkflowTab && <button className="button button-quiet" onClick={() => fileInput.current?.click()}><Icon name="upload" size={17} /> Import scores</button>}</div>
           {(error || notice) && <div className={error ? "notice notice-error" : "notice notice-success"} role={error ? "alert" : "status"}><span>{error || notice}</span><button onClick={() => { setError(""); setNotice(""); }} aria-label="Dismiss"><Icon name="close" size={16} /></button></div>}
-          <section className="workflow-steps" aria-label="Results workflow">
+          {canImport && !isWorkflowTab && <section className="workflow-steps" aria-label="Results workflow">
             <button className={`workflow-step ${activeTab === "import" ? "step-current" : batch ? "step-done" : ""}`} onClick={() => setActiveTab("import")}><span className="step-number">{batch && activeTab !== "import" ? <Icon name="check" size={15} /> : "1"}</span><span><strong>Import scores</strong><small>Upload a score sheet</small></span></button>
             <span className="step-connector" />
             <button className={`workflow-step ${activeTab === "review" ? "step-current" : ""}`} onClick={() => batch && setActiveTab("review")} disabled={!batch}><span className="step-number">2</span><span><strong>Review draft</strong><small>Check and correct entries</small></span></button>
             <span className="step-connector" />
             <div className="workflow-step"><span className="step-number">3</span><span><strong>Submit for vetting</strong><small>Send for approval</small></span></div>
-          </section>
-          {activeTab === "import" || !batch ? (
+          </section>}
+          {workspaceLoading && <div className="card loading-card" role="status">Loading your authorized workspace…</div>}
+          {!workspaceLoading && activeTab === "import" && canImport ? (
             <div className="workspace-grid">
               <section className="card import-card">
                 <div className="card-heading"><div><span className="section-icon"><Icon name="upload" /></span><div><h2>Import a score sheet</h2><p>Choose the class and assessment details for this set of results.</p></div></div><span className="step-tag">STEP 01</span></div>
@@ -384,20 +610,50 @@ export default function Home() {
                 <section className="card format-card"><div className="format-header"><span className="mini-file"><Icon name="file" size={17} /></span><div><strong>Need a template?</strong><small>Use the exact column names your scheme expects.</small></div></div><button className="text-link" onClick={() => setNotice("Template format: admission_number," + (selectedScheme?.components.map((component) => component.code.toLowerCase()).join(",") || "ca1,ca2,exam"))}>View CSV format <Icon name="arrow" size={14} /></button></section>
               </aside>
             </div>
-          ) : (
-            <section className="card review-card">
-              <div className="review-toolbar"><div><div className="card-title-row"><span className="section-icon"><Icon name="file" /></span><div><h2>Review draft scores</h2><p>{batch.teacherAssignment.subject.name} · {batch.teacherAssignment.classArm.schoolClass.name} {batch.teacherAssignment.classArm.name} · {batch.teacherAssignment.term.name}</p></div></div></div><div className="draft-status"><span className={batch.status === "DRAFT" ? "status-dot" : "status-dot status-submitted"} />{batch.status.replaceAll("_", " ")}</div></div>
-              <div className="review-summary"><div><strong>{batch.entries.length}</strong><span>students in draft</span></div><div><strong>{batch.gradingScheme.components.length}</strong><span>score components</span></div><div><strong>{batch.entries.length ? formatScore(batch.entries.reduce((sum, entry) => sum + Number(entry.totalScore), 0) / batch.entries.length) : "—"}</strong><span>class average</span></div><div className="summary-scheme"><small>GRADING SCHEME</small><strong>{batch.gradingScheme.name}</strong></div></div>
-              <div className="table-actions"><div className="search-box"><Icon name="search" size={17} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search students..." /></div><button className="button button-quiet" onClick={() => fileInput.current?.click()}><Icon name="upload" size={16} /> Add more scores</button></div>
-              <div className="table-wrap"><table><thead><tr><th>STUDENT</th><th>ADMISSION NO.</th>{batch.gradingScheme.components.map((component) => <th key={component.id}>{component.code.toUpperCase()} <span className="th-max">/ {formatScore(component.maxScore)}</span></th>)}<th>TOTAL</th><th /></tr></thead><tbody>{filteredEntries.map((entry) => <tr key={entry.id}><td><span className="student-avatar">{entry.student.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span><strong>{entry.student.name}</strong></td><td className="admission">{entry.student.admissionNumber}</td>{batch.gradingScheme.components.map((component) => <td key={component.id}>{formatScore(entry.scores.find((item) => item.gradingComponent.id === component.id)?.score ?? 0)}</td>)}<td><span className="total-score">{formatScore(entry.totalScore)}</span></td><td><button className="edit-button" onClick={() => openEditor(entry)}>Edit</button></td></tr>)}</tbody></table>{filteredEntries.length === 0 && <div className="empty-table">No students match your search.</div>}</div>
-              {batch.status === "DRAFT" && <div className="review-footer"><span><Icon name="check" size={16} /> Changes are saved with a record of who made them.</span><button className="button button-primary" disabled={busy || batch.entries.length === 0} onClick={submitDraft}>Submit for vetting <Icon name="arrow" size={17} /></button></div>}
-              {batch.status !== "DRAFT" && <div className="review-footer"><span className="muted-status">This batch has moved on to the approval workflow.</span><button className="button button-quiet" onClick={() => setActiveTab("import")}>Import another batch</button></div>}
-              <input ref={fileInput} className="visually-hidden" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={handleFile} />
+          ) : !workspaceLoading && isWorkflowTab && !batch ? (
+            <section className="card queue-card">
+              <div className="queue-toolbar">
+                <div>
+                  <h2>{pageTitle}</h2>
+                  <p>{queueItems.length} batch{queueItems.length === 1 ? "" : "es"} waiting for your action</p>
+                </div>
+                <div className="search-box"><Icon name="search" size={17} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search class, subject, or teacher" /></div>
+              </div>
+              {workspaceLoading ? <div className="empty-table">Loading queue…</div> : filteredQueue.length === 0 ? (
+                <div className="queue-empty"><span className="queue-empty-icon"><Icon name="check" size={22} /></span><strong>{query ? "No matching batches" : "You're all caught up"}</strong><p>{query ? "Try another search." : "New batches will appear here when they're ready for your review."}</p></div>
+              ) : (
+                <div className="table-wrap">
+                  <table><thead><tr><th>CLASS & SUBJECT</th><th>TERM</th><th>SUBMITTED BY</th><th>STUDENTS</th><th>SUBMITTED</th><th /></tr></thead>
+                    <tbody>{filteredQueue.map((item) => <tr key={item.id}>
+                      <td><strong>{item.teacherAssignment.classArm.schoolClass.name} {item.teacherAssignment.classArm.name}</strong><span className="queue-subline">{item.teacherAssignment.subject.name}</span></td>
+                      <td>{item.teacherAssignment.term.name}<span className="queue-subline">{item.teacherAssignment.term.session.name}</span></td>
+                      <td>{item.teacherAssignment.teacher?.name ?? "School staff"}</td>
+                      <td>{item._count.entries}</td>
+                      <td>{new Date(item.createdAt).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" })}</td>
+                      <td><button className="edit-button" disabled={busy} onClick={() => void openQueueBatch(item, queueMode ?? "vetting")}>Review batch</button></td>
+                    </tr>)}</tbody>
+                  </table>
+                </div>
+              )}
             </section>
-          )}
+          ) : !workspaceLoading && batch ? (
+            <section className="card review-card">
+              <div className="review-toolbar"><div className="card-title-row"><span className="section-icon"><Icon name="file" /></span><div><h2>{batchMode === "draft" ? "Review draft scores" : batchMode === "vetting" ? "Vetting review" : batchMode === "approval" ? "Approval review" : "Publish results"}</h2><p>{batch.teacherAssignment.subject.name} · {batch.teacherAssignment.classArm.schoolClass.name} {batch.teacherAssignment.classArm.name} · {batch.teacherAssignment.term.name}</p></div></div><div className="review-toolbar-actions"><div className="draft-status"><span className={batch.status === "DRAFT" ? "status-dot" : "status-dot status-submitted"} />{batch.status.replaceAll("_", " ")}</div>{batchMode !== "draft" && <button className="button button-quiet" onClick={() => { setBatch(null); setActiveTab(batchMode); }}>Back to queue</button>}</div></div>
+              <div className="review-summary"><div><strong>{batch.entries.length}</strong><span>students in draft</span></div><div><strong>{batch.gradingScheme.components.length}</strong><span>score components</span></div><div><strong>{batch.entries.length ? formatScore(batch.entries.reduce((sum, entry) => sum + Number(entry.totalScore), 0) / batch.entries.length) : "—"}</strong><span>class average</span></div><div className="summary-scheme"><small>GRADING SCHEME</small><strong>{batch.gradingScheme.name}</strong></div></div>
+              <div className="table-actions"><div className="search-box"><Icon name="search" size={17} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search students..." /></div>{batchMode === "draft" && <button className="button button-quiet" onClick={() => fileInput.current?.click()}><Icon name="upload" size={16} /> Add more scores</button>}</div>
+              <div className="table-wrap"><table><thead><tr><th>STUDENT</th><th>ADMISSION NO.</th>{batch.gradingScheme.components.map((component) => <th key={component.id}>{component.code.toUpperCase()} <span className="th-max">/ {formatScore(component.maxScore)}</span></th>)}<th>TOTAL</th>{batchMode === "draft" && <th />}</tr></thead><tbody>{filteredEntries.map((entry) => <tr key={entry.id}><td><span className="student-avatar">{entry.student.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span><strong>{entry.student.name}</strong></td><td className="admission">{entry.student.admissionNumber}</td>{batch.gradingScheme.components.map((component) => <td key={component.id}>{formatScore(entry.scores.find((item) => item.gradingComponent.id === component.id)?.score ?? 0)}</td>)}<td><span className="total-score">{formatScore(entry.totalScore)}</span></td>{batchMode === "draft" && <td><button className="edit-button" onClick={() => openEditor(entry)}>Edit</button></td>}</tr>)}</tbody></table>{filteredEntries.length === 0 && <div className="empty-table">No students match your search.</div>}</div>
+              {batchMode === "draft" && batch.status === "DRAFT" && <div className="review-footer"><span><Icon name="check" size={16} /> Changes are saved with a record of who made them.</span><button className="button button-primary" disabled={busy || batch.entries.length === 0} onClick={submitDraft}>Submit for vetting <Icon name="arrow" size={17} /></button></div>}
+              {batchMode === "vetting" && batch.status === "PENDING_VETTING" && <div className="review-footer"><span>{batch.uploaderId === session.userId ? "You submitted this batch; another officer must vet it." : "Check the class, subject, term, and student scores before deciding."}</span><div className="decision-actions"><button className="button button-quiet danger-button" disabled={busy || batch.uploaderId === session.userId} onClick={() => { setDecisionReason(""); setDecisionPrompt({ mode: "vetting", decision: "REJECT" }); }}>Reject</button><button className="button button-primary" disabled={busy || batch.uploaderId === session.userId} onClick={() => { setDecisionReason(""); setDecisionPrompt({ mode: "vetting", decision: "APPROVE" }); }}>Approve for admin review <Icon name="arrow" size={16} /></button></div></div>}
+              {batchMode === "approval" && batch.status === "PENDING_APPROVAL" && <div className="review-footer"><span>{batch.uploaderId === session.userId ? "You submitted this batch; another administrator must approve it." : "Confirm these scores before approving publication."}</span><div className="decision-actions"><button className="button button-quiet danger-button" disabled={busy || batch.uploaderId === session.userId} onClick={() => { setDecisionReason(""); setDecisionPrompt({ mode: "approval", decision: "REJECT" }); }}>Reject</button><button className="button button-primary" disabled={busy || batch.uploaderId === session.userId} onClick={() => { setDecisionReason(""); setDecisionPrompt({ mode: "approval", decision: "APPROVE" }); }}>Approve <Icon name="check" size={16} /></button></div></div>}
+              {batchMode === "publishing" && batch.status === "APPROVED" && <div className="review-footer"><span>Publishing makes these results available to authorized readers.</span><button className="button button-primary" disabled={busy} onClick={publishBatch}>Publish results <Icon name="arrow" size={16} /></button></div>}
+              {batch.status === "PUBLISHED" && <div className="review-footer"><span className="muted-status">These results have been published and can no longer be changed as a draft.</span></div>}
+              {batchMode === "draft" && <input ref={fileInput} className="visually-hidden" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={handleFile} />}
+            </section>
+          ) : !workspaceLoading ? <div className="card loading-card">No batch is selected. Choose a queue or return to your results workspace.</div> : null}
         </div>
       </main>
       {editEntry && batch && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setEditEntry(null); }}><section className="edit-modal" role="dialog" aria-modal="true" aria-labelledby="edit-title"><div className="modal-heading"><div><span className="eyebrow">DRAFT SCORE CORRECTION</span><h2 id="edit-title">Edit student score</h2></div><button className="icon-button" onClick={() => setEditEntry(null)} aria-label="Close"><Icon name="close" /></button></div><div className="student-ident"><span className="student-avatar large-avatar">{editEntry.student.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span><span><strong>{editEntry.student.name}</strong><small>{editEntry.student.admissionNumber}</small></span></div><form onSubmit={saveCorrection}><div className="score-inputs">{batch.gradingScheme.components.map((component) => <label className="field" key={component.id}><span>{component.name || component.code} <small>Max {formatScore(component.maxScore)}</small></span><input type="number" min="0" max={Number(component.maxScore)} step="0.01" value={editScores[component.id] ?? ""} onChange={(event) => setEditScores({ ...editScores, [component.id]: event.target.value })} required /></label>)}</div><label className="field"><span>Reason for correction</span><textarea value={editReason} onChange={(event) => setEditReason(event.target.value)} minLength={5} maxLength={500} placeholder="Briefly explain why this score is being changed" required /></label><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setEditEntry(null)}>Cancel</button><button className="button button-primary" disabled={busy || editReason.trim().length < 5}>{busy ? "Saving..." : "Save correction"} <Icon name="check" size={16} /></button></div></form></section></div>}
+      {decisionPrompt && batch && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setDecisionPrompt(null); }}><section className="edit-modal decision-modal" role="dialog" aria-modal="true" aria-labelledby="decision-title"><div className="modal-heading"><div><span className="eyebrow">{decisionPrompt.mode === "vetting" ? "GATE 1 · VETTING" : "GATE 2 · APPROVAL"}</span><h2 id="decision-title">{decisionPrompt.decision === "REJECT" ? "Return this batch?" : decisionPrompt.mode === "vetting" ? "Approve for admin review?" : "Approve this batch?"}</h2></div><button className="icon-button" onClick={() => setDecisionPrompt(null)} aria-label="Close" disabled={busy}><Icon name="close" /></button></div><p className="decision-copy">{decisionPrompt.decision === "REJECT" ? "The batch will return to draft so the owner can correct and resubmit it." : decisionPrompt.mode === "vetting" ? "This batch will move to the School Admin approval queue." : "This batch will move to the publishing queue."}</p><form onSubmit={decideBatch}>{decisionPrompt.decision === "REJECT" ? <label className="field"><span>Reason for rejection <small>Required</small></span><textarea value={decisionReason} onChange={(event) => setDecisionReason(event.target.value)} minLength={5} maxLength={500} placeholder="Explain what needs to be corrected" required /></label> : <label className="field"><span>Review note <small>Optional</small></span><textarea value={decisionReason} onChange={(event) => setDecisionReason(event.target.value)} minLength={decisionReason ? 5 : undefined} maxLength={500} placeholder="Add a note for the audit record" /></label>}<div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setDecisionPrompt(null)} disabled={busy}>Cancel</button><button className={`button ${decisionPrompt.decision === "REJECT" ? "button-danger" : "button-primary"}`} disabled={busy || (decisionPrompt.decision === "REJECT" && decisionReason.trim().length < 5)}>{busy ? "Saving decision..." : decisionPrompt.decision === "REJECT" ? "Confirm rejection" : "Confirm approval"} <Icon name={decisionPrompt.decision === "REJECT" ? "close" : "check"} size={16} /></button></div></form></section></div>}
     </div>
   );
 }

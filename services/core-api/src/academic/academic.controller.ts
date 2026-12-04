@@ -420,7 +420,11 @@ export class AcademicController {
   }
 
   @Get("teacher-assignments")
-  async listTeacherAssignments(@Query("termId") termId?: string) {
+  @Roles("SCHOOL_ADMIN", "SUBJECT_TEACHER")
+  async listTeacherAssignments(
+    @Query("termId") termId: string | undefined,
+    @Req() request: { principal: AuthPrincipal },
+  ) {
     let termFilter: { termId?: string } = {};
     if (termId !== undefined) {
       const parsedTermId = z.uuid().safeParse(termId);
@@ -433,7 +437,18 @@ export class AcademicController {
       termFilter = { termId: parsedTermId.data };
     }
     return this.tenantContext.client.teacherAssignment.findMany({
-      where: { deletedAt: null, ...termFilter },
+      where: {
+        deletedAt: null,
+        ...termFilter,
+        ...(request.principal.role === "SUBJECT_TEACHER"
+          ? {
+              teacher: {
+                userId: request.principal.sub,
+                deletedAt: null,
+              },
+            }
+          : {}),
+      },
       include: {
         teacher: { select: { id: true, name: true, email: true } },
         subject: { select: { id: true, name: true, code: true } },
@@ -705,6 +720,7 @@ export class AcademicController {
   }
 
   @Get("grading-schemes")
+  @Roles("SCHOOL_ADMIN", "SUBJECT_TEACHER")
   async listGradingSchemes() {
     return this.tenantContext.client.gradingScheme.findMany({
       where: { deletedAt: null },

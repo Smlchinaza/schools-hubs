@@ -12,6 +12,36 @@ const principal: AuthPrincipal = {
   email: "admin@example.test",
 };
 
+test("subject teachers can list only their own active assignments", async () => {
+  let query: Record<string, unknown> | undefined;
+  const db = {
+    teacherAssignment: {
+      findMany: async (args: Record<string, unknown>) => {
+        query = args;
+        return [];
+      },
+    },
+  };
+  const tenantContext = {
+    get client() {
+      return db;
+    },
+  } as unknown as TenantContextService;
+  const controller = new AcademicController(tenantContext);
+
+  await controller.listTeacherAssignments(undefined, {
+    principal: { ...principal, role: "SUBJECT_TEACHER" },
+  });
+
+  assert.deepEqual(query?.where, {
+    deletedAt: null,
+    teacher: {
+      userId: principal.sub,
+      deletedAt: null,
+    },
+  });
+});
+
 test("subject creation normalizes codes and records the tenant audit event", async () => {
   let createdData: Record<string, unknown> | undefined;
   let auditAction = "";

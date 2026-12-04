@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import ExcelJS from "exceljs";
 import test from "node:test";
-import { ConflictException, NotFoundException } from "@nestjs/common";
+import {
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import type { AuthPrincipal } from "../src/auth/auth.types";
 import { ResultsController } from "../src/results/results.controller";
@@ -310,4 +314,48 @@ test("draft corrections reject stale versions before writing score changes", asy
     ConflictException,
   );
   assert.equal(scoreUpdateAttempted, false);
+});
+
+test("a vetter can read only batches in their assigned scope", async () => {
+  const batch = {
+    id: assignmentId,
+    teacherAssignment: {
+      teacher: { userId: principal.sub },
+      subjectId: "60000000-0000-4000-8000-000000000006",
+      classArmId: "70000000-0000-4000-8000-000000000007",
+      termId: "80000000-0000-4000-8000-000000000008",
+    },
+  };
+  let scopeQuery: Record<string, unknown> | undefined;
+  let assigned = true;
+  const db = {
+    resultBatch: { findFirst: async () => batch },
+    vettingAssignment: {
+      findFirst: async (args: Record<string, unknown>) => {
+        scopeQuery = args;
+        return assigned ? { id: "vetting-assignment" } : null;
+      },
+    },
+  };
+  const tenantContext = {
+    get client() {
+      return db;
+    },
+  } as unknown as TenantContextService;
+  const controller = new ResultsController(tenantContext);
+  const vetter = { principal: { ...principal, role: "EXAM_OFFICER" } };
+
+  assert.equal(await controller.getBatch(assignmentId, vetter), batch);
+  assert.deepEqual(scopeQuery?.where, {
+    userId: principal.sub,
+    subjectId: batch.teacherAssignment.subjectId,
+    classArmId: batch.teacherAssignment.classArmId,
+    termId: batch.teacherAssignment.termId,
+  });
+
+  assigned = false;
+  await assert.rejects(
+    controller.getBatch(assignmentId, vetter),
+    ForbiddenException,
+  );
 });

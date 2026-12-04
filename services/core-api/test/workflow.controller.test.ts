@@ -89,6 +89,27 @@ function createController(
   };
 }
 
+test("publishing queue contains only approved batches", async () => {
+  let query: Record<string, unknown> | undefined;
+  const db = {
+    resultBatch: {
+      findMany: async (args: Record<string, unknown>) => {
+        query = args;
+        return [];
+      },
+    },
+  };
+  const tenantContext = {
+    get client() {
+      return db;
+    },
+  } as unknown as TenantContextService;
+  const controller = new WorkflowController(tenantContext);
+
+  assert.deepEqual(await controller.getPublishingQueue(), []);
+  assert.deepEqual(query?.where, { status: "APPROVED" });
+});
+
 test("vetting rejection returns a batch to draft and records decision, audit, and outbox event", async () => {
   const state = createController("PENDING_VETTING");
 

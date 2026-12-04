@@ -211,6 +211,36 @@ export class WorkflowController {
     });
   }
 
+  @Get("publishing/queue")
+  @Roles("SCHOOL_ADMIN")
+  getPublishingQueue() {
+    return this.tenantContext.client.resultBatch.findMany({
+      where: { status: "APPROVED" },
+      include: {
+        teacherAssignment: {
+          include: {
+            teacher: { select: { name: true } },
+            subject: { select: { name: true } },
+            classArm: {
+              select: {
+                name: true,
+                schoolClass: { select: { name: true } },
+              },
+            },
+            term: {
+              select: {
+                name: true,
+                session: { select: { name: true } },
+              },
+            },
+          },
+        },
+        _count: { select: { entries: true } },
+      },
+      orderBy: { createdAt: "asc" },
+    });
+  }
+
   @Post("batches/:batchId/approve")
   @Roles("SCHOOL_ADMIN")
   async decideApproval(

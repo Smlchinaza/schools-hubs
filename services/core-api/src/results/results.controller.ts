@@ -349,6 +349,7 @@ export class ResultsController {
   }
 
   @Get("batches/:batchId")
+  @Roles("SCHOOL_ADMIN", "SUBJECT_TEACHER", "EXAM_OFFICER", "HOD")
   async getBatch(
     @Param("batchId") batchId: string,
     @Req() request: { principal: AuthPrincipal },
@@ -425,7 +426,7 @@ export class ResultsController {
         message: "Result batch not found.",
       });
     }
-    this.assertAssignmentAccess(request.principal, batch.teacherAssignment.teacher);
+    await this.assertBatchReadAccess(request.principal, batch);
     return batch;
   }
 
@@ -943,6 +944,41 @@ export class ResultsController {
     ) {
       throw new ForbiddenException("Insufficient role");
     }
+  }
+
+  private async assertBatchReadAccess(
+    principal: AuthPrincipal,
+    batch: {
+      teacherAssignment: {
+        teacher: { userId: string | null };
+        subjectId: string;
+        classArmId: string;
+        termId: string;
+      };
+    },
+  ) {
+    if (principal.role === "SCHOOL_ADMIN" || principal.role === "SUBJECT_TEACHER") {
+      this.assertAssignmentAccess(principal, batch.teacherAssignment.teacher);
+      return;
+    }
+    if (principal.role === "EXAM_OFFICER" || principal.role === "HOD") {
+      const scope = await this.tenantContext.client.vettingAssignment.findFirst({
+        where: {
+          userId: principal.sub,
+          subjectId: batch.teacherAssignment.subjectId,
+          classArmId: batch.teacherAssignment.classArmId,
+          termId: batch.teacherAssignment.termId,
+        },
+        select: { id: true },
+      });
+      if (!scope) {
+        throw new ForbiddenException(
+          "This officer is not assigned to vet the batch's subject, class, and term.",
+        );
+      }
+      return;
+    }
+    throw new ForbiddenException("Insufficient role");
   }
 
   private async auditSubmission(
