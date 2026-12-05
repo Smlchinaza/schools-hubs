@@ -1,5 +1,5 @@
 import { Body, Controller, Inject, Post, Req, UnprocessableEntityException, UseGuards } from "@nestjs/common";
-import argon2 from "argon2";
+import { hash } from "argon2";
 import { z } from "zod";
 import { AuthGuard } from "../auth/auth.guard";
 import { Roles } from "../auth/roles.decorator";
@@ -37,7 +37,7 @@ export class SchoolController {
       });
     }
 
-    const passwordHash = await argon2.hash(parsed.data.adminPassword);
+    const passwordHash = await hash(parsed.data.adminPassword);
     const db = this.tenantContext.client;
     const existing = await db.user.findUnique({
       where: { email: parsed.data.adminEmail },

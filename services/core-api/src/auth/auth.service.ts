@@ -1,6 +1,6 @@
 import { Inject, Injectable, UnauthorizedException } from "@nestjs/common";
 import { Prisma, User } from "@prisma/client";
-import argon2 from "argon2";
+import { verify } from "argon2";
 import { createHash, randomUUID } from "node:crypto";
 import { jwtVerify, SignJWT } from "jose";
 import { TenantContextService } from "../tenant/tenant-context.service";
@@ -41,10 +41,7 @@ export class AuthService {
           throw new UnauthorizedException("Invalid credentials");
         }
 
-        const passwordValid = await argon2.verify(
-          user.passwordHash,
-          input.password,
-        );
+        const passwordValid = await verify(user.passwordHash, input.password);
         if (!passwordValid) {
           throw new UnauthorizedException("Invalid credentials");
         }
