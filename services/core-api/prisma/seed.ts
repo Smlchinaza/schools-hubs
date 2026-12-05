@@ -12,8 +12,8 @@ const schoolAAdminId = "20000000-0000-4000-8000-000000000002";
 const schoolBAdminId = "20000000-0000-4000-8000-000000000003";
 
 async function main() {
-  const platformPassword = process.env.SEED_PLATFORM_PASSWORD ?? "ChangeMe-Local-Only!";
-  const schoolPassword = process.env.SEED_SCHOOL_PASSWORD ?? "ChangeMe-Local-Only!";
+  const platformPassword = process.env.SEED_PLATFORM_PASSWORD ?? "Schoolshubs##";
+  const schoolPassword = process.env.SEED_SCHOOL_PASSWORD ?? "Schoolshubs##";
   const platformPasswordHash = await argon2.hash(platformPassword);
   const schoolPasswordHash = await argon2.hash(schoolPassword);
 
