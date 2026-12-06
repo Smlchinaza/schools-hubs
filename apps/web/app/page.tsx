@@ -65,6 +65,41 @@ type DraftBatch = {
 
 type WorkflowMode = "vetting" | "approval" | "publishing";
 
+type PublishedEntry = {
+  id: string;
+  version: number;
+  totalScore: number | string;
+  grade: string | null;
+  student: { id: string; name: string; admissionNumber: string };
+  scores: Array<{
+    score: number | string;
+    gradingComponent: {
+      id: string;
+      code: string;
+      name: string;
+      maxScore: number | string;
+    };
+  }>;
+};
+
+type CorrectionQueueItem = {
+  id: string;
+  status: "PENDING_REVIEW" | "PENDING_APPROVAL";
+  reason: string;
+  expectedVersion: number;
+  totalScore: number | string;
+  grade: string;
+  scoreSnapshot: Record<string, { gradingComponentId: string; score: number }>;
+  createdAt: string;
+  requester: { id: string; name: string };
+  reviewer: { id: string; name: string } | null;
+  entry: {
+    id: string;
+    student: { name: string; admissionNumber: string };
+    batch: { teacherAssignment: Assignment };
+  };
+};
+
 type WorkflowQueueItem = {
   id: string;
   status: string;
@@ -76,6 +111,12 @@ type WorkflowQueueItem = {
 
 type DecisionPrompt = {
   mode: "vetting" | "approval";
+  decision: "APPROVE" | "REJECT";
+};
+
+type CorrectionDecisionPrompt = {
+  id: string;
+  stage: "review" | "approve";
   decision: "APPROVE" | "REJECT";
 };
 
@@ -175,13 +216,22 @@ export default function Home() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<"import" | "review" | WorkflowMode>("import");
+  const [activeTab, setActiveTab] = useState<"import" | "review" | WorkflowMode | "corrections">("import");
   const [batchMode, setBatchMode] = useState<"draft" | WorkflowMode>("draft");
   const [editEntry, setEditEntry] = useState<BatchEntry | null>(null);
   const [editScores, setEditScores] = useState<Record<string, string>>({});
   const [editReason, setEditReason] = useState("");
   const [decisionPrompt, setDecisionPrompt] = useState<DecisionPrompt | null>(null);
   const [decisionReason, setDecisionReason] = useState("");
+  const [correctionQueue, setCorrectionQueue] = useState<CorrectionQueueItem[]>([]);
+  const [correctionAssignmentId, setCorrectionAssignmentId] = useState("");
+  const [publishedEntries, setPublishedEntries] = useState<PublishedEntry[]>([]);
+  const [correctionLoading, setCorrectionLoading] = useState(false);
+  const [correctionEntry, setCorrectionEntry] = useState<PublishedEntry | null>(null);
+  const [correctionScores, setCorrectionScores] = useState<Record<string, string>>({});
+  const [correctionReason, setCorrectionReason] = useState("");
+  const [correctionDecisionPrompt, setCorrectionDecisionPrompt] = useState<CorrectionDecisionPrompt | null>(null);
+  const [correctionDecisionReason, setCorrectionDecisionReason] = useState("");
   const [query, setQuery] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const selectedAssignment = assignments.find((item) => item.id === assignmentId);
@@ -206,6 +256,8 @@ export default function Home() {
           ? "Approval queue"
           : activeTab === "publishing"
             ? "Ready to publish"
+            : activeTab === "corrections"
+              ? "Result corrections"
             : "Import results";
   const roleLabel = {
     SCHOOL_ADMIN: "School administrator",
@@ -249,6 +301,7 @@ export default function Home() {
           setAssignments(nextAssignments);
           setSchemes(nextSchemes);
           if (nextAssignments.length) setAssignmentId(nextAssignments[0].id);
+          if (nextAssignments.length) setCorrectionAssignmentId(nextAssignments[0].id);
           if (nextSchemes.length) setSchemeId(nextSchemes[0].id);
         }),
       );
@@ -266,8 +319,12 @@ export default function Home() {
         Promise.all([
           api<WorkflowQueueItem[]>("/api/v1/workflow/approvals/queue", session.accessToken),
           api<WorkflowQueueItem[]>("/api/v1/workflow/publishing/queue", session.accessToken),
-        ]).then(([approval, publishing]) => {
-          if (active) setQueues((current) => ({ ...current, approval, publishing }));
+          api<CorrectionQueueItem[]>("/api/v1/results/corrections/queue", session.accessToken),
+        ]).then(([approval, publishing, corrections]) => {
+          if (active) {
+            setQueues((current) => ({ ...current, approval, publishing }));
+            setCorrectionQueue(corrections);
+          }
         }),
       );
     }
@@ -286,6 +343,29 @@ export default function Home() {
       });
     return () => { active = false; };
   }, [session]);
+
+  useEffect(() => {
+    if (!session || session.role !== "SCHOOL_ADMIN" || activeTab !== "corrections" || !correctionAssignmentId) {
+      setPublishedEntries([]);
+      return;
+    }
+    let active = true;
+    setCorrectionLoading(true);
+    api<PublishedEntry[]>(
+      `/api/v1/results/assignments/${correctionAssignmentId}/published-entries`,
+      session.accessToken,
+    )
+      .then((entries) => {
+        if (active) setPublishedEntries(entries);
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(cause instanceof Error ? cause.message : "Published results could not be loaded.");
+      })
+      .finally(() => {
+        if (active) setCorrectionLoading(false);
+      });
+    return () => { active = false; };
+  }, [session, activeTab, correctionAssignmentId]);
 
   const handleLogin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -322,6 +402,112 @@ export default function Home() {
     }[mode];
     const items = await api<WorkflowQueueItem[]>(path, session.accessToken);
     setQueues((current) => ({ ...current, [mode]: items }));
+  };
+
+  const refreshCorrectionQueue = async () => {
+    if (!session) return;
+    const items = await api<CorrectionQueueItem[]>(
+      "/api/v1/results/corrections/queue",
+      session.accessToken,
+    );
+    setCorrectionQueue(items);
+  };
+
+  const reloadPublishedEntries = async () => {
+    if (!session || !correctionAssignmentId) return;
+    const entries = await api<PublishedEntry[]>(
+      `/api/v1/results/assignments/${correctionAssignmentId}/published-entries`,
+      session.accessToken,
+    );
+    setPublishedEntries(entries);
+  };
+
+  const openCorrectionRequest = (entry: PublishedEntry) => {
+    setCorrectionEntry(entry);
+    setCorrectionReason("");
+    setCorrectionScores(
+      Object.fromEntries(
+        entry.scores.map(({ score, gradingComponent }) => [
+          gradingComponent.id,
+          String(score),
+        ]),
+      ),
+    );
+  };
+
+  const requestPublishedCorrection = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!session || !correctionEntry) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/api/v1/results/entries/${correctionEntry.id}/corrections`, session.accessToken, {
+        method: "POST",
+        body: JSON.stringify({
+          expectedVersion: correctionEntry.version,
+          reason: correctionReason,
+          scores: Object.fromEntries(
+            correctionEntry.scores.map(({ gradingComponent }) => [
+              gradingComponent.code,
+              Number(correctionScores[gradingComponent.id]),
+            ]),
+          ),
+        }),
+      });
+      setCorrectionEntry(null);
+      setNotice("Correction request submitted for independent review and approval.");
+      try {
+        await Promise.all([refreshCorrectionQueue(), reloadPublishedEntries()]);
+      } catch {
+        setError("The correction request was saved, but the result list could not refresh.");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The correction request could not be submitted.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const decideCorrection = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!session || !correctionDecisionPrompt) return;
+    const reason = correctionDecisionReason.trim();
+    if (correctionDecisionPrompt.decision === "REJECT" && reason.length < 5) {
+      setError("Enter a rejection reason of at least 5 characters.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const path = `/api/v1/results/corrections/${correctionDecisionPrompt.id}/${correctionDecisionPrompt.stage}`;
+      const result = await api<{ status: string }>(path, session.accessToken, {
+        method: "POST",
+        body: JSON.stringify({
+          decision: correctionDecisionPrompt.decision,
+          ...(reason ? { reason } : {}),
+        }),
+      });
+      setCorrectionDecisionPrompt(null);
+      setCorrectionDecisionReason("");
+      setNotice(
+        result.status === "PENDING_APPROVAL"
+          ? "First-stage review approved. The correction is waiting for a different administrator."
+          : result.status === "APPROVED"
+            ? "Correction approved and applied to the published result."
+            : result.status === "STALE"
+              ? "The published result changed while this correction was pending. The request was closed without applying it."
+              : "Correction request rejected with your reason recorded.",
+      );
+      try {
+        await Promise.all([refreshCorrectionQueue(), reloadPublishedEntries()]);
+      } catch {
+        setError("The decision was saved, but the correction queue could not refresh.");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The correction decision could not be saved.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const processFile = async (file?: File) => {
@@ -566,6 +752,7 @@ export default function Home() {
           {session.role === "SCHOOL_ADMIN" && <>
             <button className={activeTab === "approval" ? "selected" : ""} onClick={() => showQueue("approval")}><Icon name="check" /> Approval queue<span className="nav-count">{queues.approval.length}</span></button>
             <button className={activeTab === "publishing" ? "selected" : ""} onClick={() => showQueue("publishing")}><Icon name="chart" /> Ready to publish<span className="nav-count">{queues.publishing.length}</span></button>
+            <button className={activeTab === "corrections" ? "selected" : ""} onClick={() => { setBatch(null); setActiveTab("corrections"); setError(""); setNotice(""); }}><Icon name="file" /> Corrections<span className="nav-count">{correctionQueue.length}</span></button>
           </>}
         </nav>
         <div className="sidebar-bottom">
@@ -578,9 +765,9 @@ export default function Home() {
       <main className="main-panel">
         <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> Results <span>/</span> <strong>{pageTitle}</strong></div><div className="top-actions"><span className="term-indicator"><span className="green-dot" /> {selectedAssignment ? `${selectedAssignment.term.session.name} Academic session` : "School academic session"}</span><span className="top-avatar">{email.slice(0, 1).toUpperCase() || "A"}</span></div></header>
         <div className="content">
-          <div className="page-heading"><div><p className="eyebrow">ASSESSMENT WORKSPACE</p><h1>{activeTab === "review" && batch ? "Review draft scores" : pageTitle}</h1><p className="subtitle">{isWorkflowTab ? "Review assigned result batches and record a clear decision." : "Bring your marks in, check every score, and move results forward with confidence."}</p></div>{canImport && !isWorkflowTab && <button className="button button-quiet" onClick={() => fileInput.current?.click()}><Icon name="upload" size={17} /> Import scores</button>}</div>
+          <div className="page-heading"><div><p className="eyebrow">ASSESSMENT WORKSPACE</p><h1>{activeTab === "review" && batch ? "Review draft scores" : pageTitle}</h1><p className="subtitle">{activeTab === "corrections" ? "Request and independently approve changes to results that have already been published." : isWorkflowTab ? "Review assigned result batches and record a clear decision." : "Bring your marks in, check every score, and move results forward with confidence."}</p></div>{canImport && !isWorkflowTab && activeTab !== "corrections" && <button className="button button-quiet" onClick={() => fileInput.current?.click()}><Icon name="upload" size={17} /> Import scores</button>}</div>
           {(error || notice) && <div className={error ? "notice notice-error" : "notice notice-success"} role={error ? "alert" : "status"}><span>{error || notice}</span><button onClick={() => { setError(""); setNotice(""); }} aria-label="Dismiss"><Icon name="close" size={16} /></button></div>}
-          {canImport && !isWorkflowTab && <section className="workflow-steps" aria-label="Results workflow">
+          {canImport && !isWorkflowTab && activeTab !== "corrections" && <section className="workflow-steps" aria-label="Results workflow">
             <button className={`workflow-step ${activeTab === "import" ? "step-current" : batch ? "step-done" : ""}`} onClick={() => setActiveTab("import")}><span className="step-number">{batch && activeTab !== "import" ? <Icon name="check" size={15} /> : "1"}</span><span><strong>Import scores</strong><small>Upload a score sheet</small></span></button>
             <span className="step-connector" />
             <button className={`workflow-step ${activeTab === "review" ? "step-current" : ""}`} onClick={() => batch && setActiveTab("review")} disabled={!batch}><span className="step-number">2</span><span><strong>Review draft</strong><small>Check and correct entries</small></span></button>
@@ -588,7 +775,61 @@ export default function Home() {
             <div className="workflow-step"><span className="step-number">3</span><span><strong>Submit for vetting</strong><small>Send for approval</small></span></div>
           </section>}
           {workspaceLoading && <div className="card loading-card" role="status">Loading your authorized workspace…</div>}
-          {!workspaceLoading && activeTab === "import" && canImport ? (
+          {!workspaceLoading && activeTab === "corrections" && session.role === "SCHOOL_ADMIN" ? (
+            <div className="workspace-grid">
+              <section className="card queue-card">
+                <div className="queue-toolbar">
+                  <div><h2>Correction approvals</h2><p>{correctionQueue.length} correction{correctionQueue.length === 1 ? "" : "s"} waiting for review or approval</p></div>
+                </div>
+                {correctionQueue.length === 0 ? (
+                  <div className="queue-empty"><span className="queue-empty-icon"><Icon name="check" size={22} /></span><strong>You’re all caught up</strong><p>New correction requests will appear here.</p></div>
+                ) : (
+                  <div className="table-wrap">
+                    <table><thead><tr><th>STUDENT & SUBJECT</th><th>REQUESTED BY</th><th>PROPOSED RESULT</th><th>STAGE</th><th /></tr></thead>
+                      <tbody>{correctionQueue.map((item) => {
+                        const assignment = item.entry.batch.teacherAssignment;
+                        const canAct = item.requester.id !== session.userId &&
+                          (item.status === "PENDING_REVIEW" || item.reviewer?.id !== session.userId);
+                        return <tr key={item.id}>
+                          <td><strong>{item.entry.student.name}</strong><span className="queue-subline">{assignment.classArm.schoolClass.name} {assignment.classArm.name} · {assignment.subject.name}</span><span className="queue-subline">{item.reason}</span></td>
+                          <td>{item.requester.name}{item.reviewer && <span className="queue-subline">Reviewed by {item.reviewer.name}</span>}</td>
+                          <td><strong>{formatScore(item.totalScore)} · {item.grade}</strong><span className="queue-subline">{Object.entries(item.scoreSnapshot).map(([code, value]) => `${code}: ${formatScore(value.score)}`).join(" · ")}</span></td>
+                          <td>{item.status === "PENDING_REVIEW" ? "First review" : "Final approval"}</td>
+                          <td><div className="decision-actions">
+                            <button className="button button-quiet danger-button" disabled={busy || !canAct} onClick={() => { setCorrectionDecisionReason(""); setCorrectionDecisionPrompt({ id: item.id, stage: item.status === "PENDING_REVIEW" ? "review" : "approve", decision: "REJECT" }); }}>Reject</button>
+                            <button className="edit-button" disabled={busy || !canAct} onClick={() => { setCorrectionDecisionReason(""); setCorrectionDecisionPrompt({ id: item.id, stage: item.status === "PENDING_REVIEW" ? "review" : "approve", decision: "APPROVE" }); }}>{item.status === "PENDING_REVIEW" ? "Approve stage 1" : "Approve & apply"}</button>
+                          </div></td>
+                        </tr>;
+                      })}</tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+              <section className="card queue-card">
+                <div className="queue-toolbar">
+                  <div><h2>Published results</h2><p>Choose an assignment and request a correction for a student’s result.</p></div>
+                  <label className="field"><span>Class, subject & term</span><select value={correctionAssignmentId} onChange={(event) => setCorrectionAssignmentId(event.target.value)}><option value="">Select an assignment</option>{assignments.map((item) => <option key={item.id} value={item.id}>{item.classArm.schoolClass.name} {item.classArm.name} · {item.subject.name} · {item.term.name}</option>)}</select></label>
+                </div>
+                {correctionLoading ? <div className="empty-table">Loading published results…</div> : publishedEntries.length === 0 ? (
+                  <div className="queue-empty"><span className="queue-empty-icon"><Icon name="file" size={22} /></span><strong>No published results found</strong><p>Select an assignment that has published results to request a correction.</p></div>
+                ) : (
+                  <div className="table-wrap">
+                    <table><thead><tr><th>STUDENT</th><th>ADMISSION NO.</th><th>COMPONENT SCORES</th><th>TOTAL / GRADE</th><th /></tr></thead>
+                      <tbody>{publishedEntries.map((entry) => {
+                        const alreadyPending = correctionQueue.some((item) => item.entry.id === entry.id);
+                        return <tr key={entry.id}>
+                          <td><strong>{entry.student.name}</strong></td><td className="admission">{entry.student.admissionNumber}</td>
+                          <td>{entry.scores.map(({ score, gradingComponent }) => `${gradingComponent.code}: ${formatScore(score)}`).join(" · ")}</td>
+                          <td><span className="total-score">{formatScore(entry.totalScore)} · {entry.grade ?? "—"}</span></td>
+                          <td><button className="edit-button" disabled={busy || alreadyPending} onClick={() => openCorrectionRequest(entry)}>{alreadyPending ? "Request pending" : "Request correction"}</button></td>
+                        </tr>;
+                      })}</tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </div>
+          ) : !workspaceLoading && activeTab === "import" && canImport ? (
             <div className="workspace-grid">
               <section className="card import-card">
                 <div className="card-heading"><div><span className="section-icon"><Icon name="upload" /></span><div><h2>Import a score sheet</h2><p>Choose the class and assessment details for this set of results.</p></div></div><span className="step-tag">STEP 01</span></div>
@@ -652,6 +893,8 @@ export default function Home() {
           ) : !workspaceLoading ? <div className="card loading-card">No batch is selected. Choose a queue or return to your results workspace.</div> : null}
         </div>
       </main>
+      {correctionEntry && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setCorrectionEntry(null); }}><section className="edit-modal" role="dialog" aria-modal="true" aria-labelledby="published-correction-title"><div className="modal-heading"><div><span className="eyebrow">PUBLISHED RESULT CORRECTION</span><h2 id="published-correction-title">Request a score change</h2></div><button className="icon-button" onClick={() => setCorrectionEntry(null)} aria-label="Close" disabled={busy}><Icon name="close" /></button></div><div className="student-ident"><span className="student-avatar large-avatar">{correctionEntry.student.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span><span><strong>{correctionEntry.student.name}</strong><small>{correctionEntry.student.admissionNumber} · Current version {correctionEntry.version}</small></span></div><form onSubmit={requestPublishedCorrection}><div className="score-inputs">{correctionEntry.scores.map(({ score, gradingComponent }) => <label className="field" key={gradingComponent.id}><span>{gradingComponent.name || gradingComponent.code} <small>Max {formatScore(gradingComponent.maxScore)}</small></span><input type="number" min="0" max={Number(gradingComponent.maxScore)} step="0.01" value={correctionScores[gradingComponent.id] ?? String(score)} onChange={(event) => setCorrectionScores({ ...correctionScores, [gradingComponent.id]: event.target.value })} required /></label>)}</div><label className="field"><span>Reason for correction</span><textarea value={correctionReason} onChange={(event) => setCorrectionReason(event.target.value)} minLength={5} maxLength={500} placeholder="Explain why this published score needs to change" required /></label><p className="decision-copy">The published result will not change until two different administrators approve this request.</p><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setCorrectionEntry(null)} disabled={busy}>Cancel</button><button className="button button-primary" disabled={busy || correctionReason.trim().length < 5}>{busy ? "Submitting request..." : "Submit for review"} <Icon name="arrow" size={16} /></button></div></form></section></div>}
+      {correctionDecisionPrompt && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setCorrectionDecisionPrompt(null); }}><section className="edit-modal decision-modal" role="dialog" aria-modal="true" aria-labelledby="correction-decision-title"><div className="modal-heading"><div><span className="eyebrow">{correctionDecisionPrompt.stage === "review" ? "CORRECTION · STAGE 1" : "CORRECTION · STAGE 2"}</span><h2 id="correction-decision-title">{correctionDecisionPrompt.decision === "REJECT" ? "Reject this correction?" : correctionDecisionPrompt.stage === "review" ? "Approve for final review?" : "Approve and apply correction?"}</h2></div><button className="icon-button" onClick={() => setCorrectionDecisionPrompt(null)} aria-label="Close" disabled={busy}><Icon name="close" /></button></div><p className="decision-copy">{correctionDecisionPrompt.decision === "REJECT" ? "A rejection reason will be recorded in the audit trail." : correctionDecisionPrompt.stage === "review" ? "A different administrator must make the final approval." : "This will update the published scores and create a new result version."}</p><form onSubmit={decideCorrection}>{correctionDecisionPrompt.decision === "REJECT" ? <label className="field"><span>Reason for rejection <small>Required</small></span><textarea value={correctionDecisionReason} onChange={(event) => setCorrectionDecisionReason(event.target.value)} minLength={5} maxLength={500} placeholder="Explain why the request is being rejected" required /></label> : <label className="field"><span>Review note <small>Optional</small></span><textarea value={correctionDecisionReason} onChange={(event) => setCorrectionDecisionReason(event.target.value)} minLength={correctionDecisionReason ? 5 : undefined} maxLength={500} placeholder="Add a note for the audit record" /></label>}<div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setCorrectionDecisionPrompt(null)} disabled={busy}>Cancel</button><button className={`button ${correctionDecisionPrompt.decision === "REJECT" ? "button-danger" : "button-primary"}`} disabled={busy || (correctionDecisionPrompt.decision === "REJECT" && correctionDecisionReason.trim().length < 5)}>{busy ? "Saving decision..." : correctionDecisionPrompt.decision === "REJECT" ? "Confirm rejection" : correctionDecisionPrompt.stage === "review" ? "Approve stage 1" : "Approve & apply"} <Icon name={correctionDecisionPrompt.decision === "REJECT" ? "close" : "check"} size={16} /></button></div></form></section></div>}
       {editEntry && batch && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setEditEntry(null); }}><section className="edit-modal" role="dialog" aria-modal="true" aria-labelledby="edit-title"><div className="modal-heading"><div><span className="eyebrow">DRAFT SCORE CORRECTION</span><h2 id="edit-title">Edit student score</h2></div><button className="icon-button" onClick={() => setEditEntry(null)} aria-label="Close"><Icon name="close" /></button></div><div className="student-ident"><span className="student-avatar large-avatar">{editEntry.student.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span><span><strong>{editEntry.student.name}</strong><small>{editEntry.student.admissionNumber}</small></span></div><form onSubmit={saveCorrection}><div className="score-inputs">{batch.gradingScheme.components.map((component) => <label className="field" key={component.id}><span>{component.name || component.code} <small>Max {formatScore(component.maxScore)}</small></span><input type="number" min="0" max={Number(component.maxScore)} step="0.01" value={editScores[component.id] ?? ""} onChange={(event) => setEditScores({ ...editScores, [component.id]: event.target.value })} required /></label>)}</div><label className="field"><span>Reason for correction</span><textarea value={editReason} onChange={(event) => setEditReason(event.target.value)} minLength={5} maxLength={500} placeholder="Briefly explain why this score is being changed" required /></label><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setEditEntry(null)}>Cancel</button><button className="button button-primary" disabled={busy || editReason.trim().length < 5}>{busy ? "Saving..." : "Save correction"} <Icon name="check" size={16} /></button></div></form></section></div>}
       {decisionPrompt && batch && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setDecisionPrompt(null); }}><section className="edit-modal decision-modal" role="dialog" aria-modal="true" aria-labelledby="decision-title"><div className="modal-heading"><div><span className="eyebrow">{decisionPrompt.mode === "vetting" ? "GATE 1 · VETTING" : "GATE 2 · APPROVAL"}</span><h2 id="decision-title">{decisionPrompt.decision === "REJECT" ? "Return this batch?" : decisionPrompt.mode === "vetting" ? "Approve for admin review?" : "Approve this batch?"}</h2></div><button className="icon-button" onClick={() => setDecisionPrompt(null)} aria-label="Close" disabled={busy}><Icon name="close" /></button></div><p className="decision-copy">{decisionPrompt.decision === "REJECT" ? "The batch will return to draft so the owner can correct and resubmit it." : decisionPrompt.mode === "vetting" ? "This batch will move to the School Admin approval queue." : "This batch will move to the publishing queue."}</p><form onSubmit={decideBatch}>{decisionPrompt.decision === "REJECT" ? <label className="field"><span>Reason for rejection <small>Required</small></span><textarea value={decisionReason} onChange={(event) => setDecisionReason(event.target.value)} minLength={5} maxLength={500} placeholder="Explain what needs to be corrected" required /></label> : <label className="field"><span>Review note <small>Optional</small></span><textarea value={decisionReason} onChange={(event) => setDecisionReason(event.target.value)} minLength={decisionReason ? 5 : undefined} maxLength={500} placeholder="Add a note for the audit record" /></label>}<div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setDecisionPrompt(null)} disabled={busy}>Cancel</button><button className={`button ${decisionPrompt.decision === "REJECT" ? "button-danger" : "button-primary"}`} disabled={busy || (decisionPrompt.decision === "REJECT" && decisionReason.trim().length < 5)}>{busy ? "Saving decision..." : decisionPrompt.decision === "REJECT" ? "Confirm rejection" : "Confirm approval"} <Icon name={decisionPrompt.decision === "REJECT" ? "close" : "check"} size={16} /></button></div></form></section></div>}
     </div>

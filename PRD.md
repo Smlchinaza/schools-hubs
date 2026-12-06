@@ -115,7 +115,7 @@ Staff MFA is required for School Admin and Exam Officer roles per the project se
 3. A School Admin reviews batches pending approval and approves or rejects with a reason. The uploader cannot approve their own batch.
 4. An approved batch can be published. The system applies the school-configured grading boundaries and makes the published result available to authorized readers.
 5. Every transition records the actor, decision, reason where applicable, audit event, and domain event.
-6. Published results are immutable through ordinary draft editing. A future correction process must create a new result version and follow appropriate approval.
+6. Published results are immutable through ordinary draft editing. A School Admin correction request includes a reason, proposed score snapshot, and expected result version. A different School Admin approves the review stage and a third actor (distinct from both requester and reviewer) makes the final decision. Final approval atomically applies a new result version and records audit/outbox events; if the expected version is stale, the request closes without changing scores.
 
 ### 7.5 Future paper-based import
 

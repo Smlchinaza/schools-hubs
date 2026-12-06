@@ -15,6 +15,7 @@ import { PeopleController } from "./people/people.controller";
 import { PrismaService } from "./prisma/prisma.service";
 import { PublishedResultsController } from "./results/published-results.controller";
 import { PublishedResultsService } from "./results/published-results.service";
+import { ResultCorrectionsController } from "./results/result-corrections.controller";
 import { ResultsController } from "./results/results.controller";
 import { SchoolController } from "./tenant/school.controller";
 import { TenantContextService } from "./tenant/tenant-context.service";
@@ -38,6 +39,7 @@ class HealthController {
     PeopleController,
     ResultsController,
     PublishedResultsController,
+    ResultCorrectionsController,
     WorkflowController,
   ],
   providers: [

@@ -295,7 +295,10 @@ POST   /api/v1/batches/:id/confirm          # teacher confirms
 GET    /api/v1/approvals/queue              # Gate 2 queue
 POST   /api/v1/batches/:id/approve          # School Admin decision
 GET    /api/v1/students/:id/results         # scoped by role
-POST   /api/v1/results/:id/corrections      # creates a new version
+POST   /api/v1/results/entries/:entryId/corrections  # request published-result correction
+GET    /api/v1/results/corrections/queue            # School Admin correction queue
+POST   /api/v1/results/corrections/:id/review       # first-stage decision
+POST   /api/v1/results/corrections/:id/approve      # final-stage decision
 ```
 
 ---
@@ -400,9 +403,11 @@ The workflow API moves manual/CSV result batches through `DRAFT → PENDING_VETT
 
 Native XLSX imports use `POST /api/v1/results/import/xlsx` with `teacherAssignmentId`, `gradingSchemeId`, and a base64 XLSX payload (`xlsxBase64`; `base64` and `xlsx` are accepted aliases). The first worksheet is used, with `admission_number` and each scheme component code in the header row. XLSX validation, scoring, enrollment checks, duplicate handling, and draft-batch behavior match CSV imports.
 
-Gate 1 is scope-bound before production use. School admins create class/subject/term vetting assignments with `POST /api/v1/academic/vetting-assignments` and review them with `GET /api/v1/academic/vetting-assignments`. Each assignment requires an active `EXAM_OFFICER` or `HOD` user plus one subject, class arm, and term. Vetting queues and decisions are restricted to those exact scopes; a Gate 1 officer with no matching assignment cannot vet a batch. Student/parent self-service and post-publication correction approvals remain future work.
+Gate 1 is scope-bound before production use. School admins create class/subject/term vetting assignments with `POST /api/v1/academic/vetting-assignments` and review them with `GET /api/v1/academic/vetting-assignments`. Each assignment requires an active `EXAM_OFFICER` or `HOD` user plus one subject, class arm, and term. Vetting queues and decisions are restricted to those exact scopes; a Gate 1 officer with no matching assignment cannot vet a batch. Student/parent self-service remains future work.
 
 Published results are available to School Admins throughout their tenant and to Form Teachers only for assigned class arms and sessions. School Admins assign Form Teachers with `POST /api/v1/academic/form-teacher-assignments` and can review assignments with `GET /api/v1/academic/form-teacher-assignments`; each assignment requires a linked, active `FORM_TEACHER` login and is audited. `GET /api/v1/results/students/:studentId/published?termId=:termId` returns published subject totals, applied grades, and component breakdowns. `GET /api/v1/results/students/:studentId/report-card?termId=:termId` returns the same published data as a PDF. Grades are resolved against each batch's school-configured grade boundaries and stored when the batch is published.
+
+School Admins can request a published-result correction from `POST /api/v1/results/entries/:entryId/corrections`, supplying `expectedVersion`, a reason, and scores keyed by grading-component code. `GET /api/v1/results/assignments/:teacherAssignmentId/published-entries` supports the admin correction workspace, and `GET /api/v1/results/corrections/queue` lists requests awaiting action. The requester cannot approve their own request; one admin must approve the review stage and a different admin must make the final decision through `POST /api/v1/results/corrections/:correctionId/review` and `/approve`. Final approval conditionally updates the published entry, score rows, grade, and immutable history in the same tenant transaction. A request whose expected entry version has become stale is closed without applying the snapshot. Requests, decisions, stale closures, audit records, and outbox events are persisted together.
 
 ---
 

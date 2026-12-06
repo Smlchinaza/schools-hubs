@@ -32,6 +32,14 @@ enum ResultBatchStatus {
   PUBLISHED
 }
 
+enum ResultVersionStatus {
+  PENDING_REVIEW
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  STALE
+}
+
 model School {
   id                     String                   @id @default(uuid()) @db.Uuid
   name                   String
@@ -55,6 +63,7 @@ model School {
   resultEntries          ResultEntry[]
   resultEntryScores      ResultEntryScore[]
   resultEntryVersions    ResultEntryVersion[]
+  resultVersions         ResultVersion[]
   resultBatchApprovals   ApprovalRecord[]
   outboxEvents           OutboxEvent[]
 
@@ -62,23 +71,26 @@ model School {
 }
 
 model User {
-  id                    String                @id @default(uuid()) @db.Uuid
-  schoolId              String?               @map("school_id") @db.Uuid
-  email                 String                @unique
-  name                  String
-  passwordHash          String                @map("password_hash")
-  role                  UserRole
-  isActive              Boolean               @default(true) @map("is_active")
-  deletedAt             DateTime?             @map("deleted_at") @db.Timestamptz(6)
-  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt             DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
-  school                School?               @relation(fields: [schoolId], references: [id])
-  sessions              RefreshTokenSession[]
-  teacherProfile        Teacher?
-  uploadedResultBatches ResultBatch[]
-  resultEntryVersions   ResultEntryVersion[]
-  resultBatchDecisions  ApprovalRecord[]      @relation("ResultBatchDecisionActor")
-  vettingAssignments    VettingAssignment[]
+  id                      String                @id @default(uuid()) @db.Uuid
+  schoolId                String?               @map("school_id") @db.Uuid
+  email                   String                @unique
+  name                    String
+  passwordHash            String                @map("password_hash")
+  role                    UserRole
+  isActive                Boolean               @default(true) @map("is_active")
+  deletedAt               DateTime?             @map("deleted_at") @db.Timestamptz(6)
+  createdAt               DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+  school                  School?               @relation(fields: [schoolId], references: [id])
+  sessions                RefreshTokenSession[]
+  teacherProfile          Teacher?
+  uploadedResultBatches   ResultBatch[]
+  resultEntryVersions     ResultEntryVersion[]
+  resultVersionsRequested ResultVersion[]       @relation("ResultVersionRequester")
+  resultVersionsReviewed  ResultVersion[]       @relation("ResultVersionReviewer")
+  resultVersionsApproved  ResultVersion[]       @relation("ResultVersionApprover")
+  resultBatchDecisions    ApprovalRecord[]      @relation("ResultBatchDecisionActor")
+  vettingAssignments      VettingAssignment[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -458,6 +470,7 @@ model ResultEntry {
   student             Student              @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
   scores              ResultEntryScore[]
   versions            ResultEntryVersion[]
+  resultVersions      ResultVersion[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, teacherAssignmentId, studentId])
@@ -500,4 +513,33 @@ model ResultEntryVersion {
   @@unique([schoolId, entryId, version])
   @@index([schoolId, entryId])
   @@map("result_entry_versions")
+}
+
+model ResultVersion {
+  id              String              @id @default(uuid()) @db.Uuid
+  schoolId        String              @map("school_id") @db.Uuid
+  entryId         String              @map("entry_id") @db.Uuid
+  expectedVersion Int                 @map("expected_version")
+  totalScore      Decimal             @map("total_score") @db.Decimal(5, 2)
+  grade           String
+  scoreSnapshot   Json                @map("score_snapshot")
+  reason          String
+  status          ResultVersionStatus @default(PENDING_REVIEW)
+  requesterId     String              @map("requester_id") @db.Uuid
+  reviewerId      String?             @map("reviewer_id") @db.Uuid
+  approverId      String?             @map("approver_id") @db.Uuid
+  reviewReason    String?             @map("review_reason")
+  approvalReason  String?             @map("approval_reason")
+  createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  school          School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  entry           ResultEntry         @relation(fields: [schoolId, entryId], references: [schoolId, id], onDelete: Cascade)
+  requester       User                @relation("ResultVersionRequester", fields: [schoolId, requesterId], references: [schoolId, id], onDelete: Restrict)
+  reviewer        User?               @relation("ResultVersionReviewer", fields: [schoolId, reviewerId], references: [schoolId, id], onDelete: Restrict)
+  approver        User?               @relation("ResultVersionApprover", fields: [schoolId, approverId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, id])
+  @@index([schoolId, status, createdAt])
+  @@index([schoolId, entryId, createdAt])
+  @@map("result_versions")
 }
