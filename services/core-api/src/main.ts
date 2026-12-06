@@ -17,6 +17,8 @@ import { PublishedResultsController } from "./results/published-results.controll
 import { PublishedResultsService } from "./results/published-results.service";
 import { ResultCorrectionsController } from "./results/result-corrections.controller";
 import { ResultsController } from "./results/results.controller";
+import { OutboxDispatcherService } from "./outbox/outbox-dispatcher.service";
+import { OutboxPublisher } from "./outbox/outbox.publisher";
 import { SchoolController } from "./tenant/school.controller";
 import { TenantContextService } from "./tenant/tenant-context.service";
 import { WorkflowController } from "./workflow/workflow.controller";
@@ -49,6 +51,8 @@ class HealthController {
     AuthGuard,
     RolesGuard,
     PublishedResultsService,
+    OutboxPublisher,
+    OutboxDispatcherService,
     { provide: APP_INTERCEPTOR, useClass: TenantContextInterceptor },
   ],
 })
@@ -58,6 +62,7 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bodyParser: false,
   });
+  app.enableShutdownHooks();
   app.useBodyParser("json", { limit: "2mb" });
   const port = Number(process.env.PORT ?? 3001);
   await app.listen(port);

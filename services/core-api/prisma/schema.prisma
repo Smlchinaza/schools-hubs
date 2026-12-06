@@ -447,10 +447,16 @@ model OutboxEvent {
   eventType     String    @map("event_type")
   payload       Json
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  availableAt   DateTime  @default(now()) @map("available_at") @db.Timestamptz(6)
+  lockedAt      DateTime? @map("locked_at") @db.Timestamptz(6)
+  attemptCount  Int       @default(0) @map("attempt_count")
+  lastError     String?   @map("last_error")
+  failedAt      DateTime? @map("failed_at") @db.Timestamptz(6)
   processedAt   DateTime? @map("processed_at") @db.Timestamptz(6)
   school        School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
   @@index([schoolId, processedAt, createdAt])
+  @@index([schoolId, processedAt, failedAt, availableAt, createdAt])
   @@map("outbox_events")
 }
 

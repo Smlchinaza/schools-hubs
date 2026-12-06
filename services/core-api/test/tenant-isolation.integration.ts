@@ -1,12 +1,17 @@
 import "dotenv/config";
 import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
-import { CallHandler, ExecutionContext } from "@nestjs/common";
+import {
+  CallHandler,
+  ConflictException,
+  ExecutionContext,
+} from "@nestjs/common";
 import { PrismaService } from "../src/prisma/prisma.service";
 import { TenantContextInterceptor } from "../src/common/tenant-context.interceptor";
 import { TenantContextService } from "../src/tenant/tenant-context.service";
 import type { AuthPrincipal } from "../src/auth/auth.types";
 import { defer, from, lastValueFrom } from "rxjs";
+import { ResultCorrectionsController } from "../src/results/result-corrections.controller";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 if (!testDatabaseUrl) {
@@ -20,10 +25,13 @@ const SCHOOL_A_ID = "10000000-0000-4000-8000-000000000001";
 const SCHOOL_B_ID = "10000000-0000-4000-8000-000000000002";
 const SCHOOL_A_ADMIN_ID = "20000000-0000-4000-8000-000000000002";
 const SCHOOL_B_ADMIN_ID = "20000000-0000-4000-8000-000000000003";
+const CORRECTION_REVIEWER_ID = "20000000-0000-4000-8000-000000000004";
+const CORRECTION_APPROVER_ID = "20000000-0000-4000-8000-000000000005";
 
 const prisma = new PrismaService();
 const tenantContext = new TenantContextService(prisma);
 const interceptor = new TenantContextInterceptor(tenantContext);
+const correctionController = new ResultCorrectionsController(tenantContext);
 let assignmentFixtureIds: { schoolA: string; schoolB: string };
 let resultBatchFixtureIds: { schoolA: string; schoolB: string };
 let formTeacherFixtureIds: { schoolA: string; schoolB: string };
@@ -325,6 +333,34 @@ before(async () => {
     schoolA: schoolA.resultBatchId,
     schoolB: schoolB.resultBatchId,
   };
+  await tenantContext.run(SCHOOL_A_ID, SCHOOL_A_ADMIN_ID, async (tx) => {
+    await Promise.all([
+      tx.user.upsert({
+        where: { email: "rls-correction-reviewer@example.test" },
+        update: {},
+        create: {
+          id: CORRECTION_REVIEWER_ID,
+          schoolId: SCHOOL_A_ID,
+          email: "rls-correction-reviewer@example.test",
+          name: "RLS Correction Reviewer",
+          passwordHash: "integration-test-only",
+          role: "SCHOOL_ADMIN",
+        },
+      }),
+      tx.user.upsert({
+        where: { email: "rls-correction-approver@example.test" },
+        update: {},
+        create: {
+          id: CORRECTION_APPROVER_ID,
+          schoolId: SCHOOL_A_ID,
+          email: "rls-correction-approver@example.test",
+          name: "RLS Correction Approver",
+          passwordHash: "integration-test-only",
+          role: "SCHOOL_ADMIN",
+        },
+      }),
+    ]);
+  });
   formTeacherFixtureIds = {
     schoolA: schoolA.formTeacherAssignmentId,
     schoolB: schoolB.formTeacherAssignmentId,
@@ -833,4 +869,201 @@ test("real database workflow completes import, submit, vet, approve, and publish
   assert.equal(result.entries.length, 1);
   assert.equal(result.entries[0].grade, "A");
   assert.equal(result.entries[0].totalScore.toString(), "82.5");
+
+  const entryId = result.entries[0].id;
+  const schoolAAdmin: AuthPrincipal = {
+    sub: SCHOOL_A_ADMIN_ID,
+    schoolId: SCHOOL_A_ID,
+    role: "SCHOOL_ADMIN",
+    email: "admin@greenfield.local",
+  };
+  const reviewer: AuthPrincipal = {
+    sub: CORRECTION_REVIEWER_ID,
+    schoolId: SCHOOL_A_ID,
+    role: "SCHOOL_ADMIN",
+    email: "rls-correction-reviewer@example.test",
+  };
+  const approver: AuthPrincipal = {
+    sub: CORRECTION_APPROVER_ID,
+    schoolId: SCHOOL_A_ID,
+    role: "SCHOOL_ADMIN",
+    email: "rls-correction-approver@example.test",
+  };
+  const firstCorrection = await tenantContext.run(
+    SCHOOL_A_ID,
+    SCHOOL_A_ADMIN_ID,
+    () =>
+      correctionController.requestCorrection(
+        entryId,
+        {
+          expectedVersion: 1,
+          reason: "Correcting a published exam score",
+          scores: { EXAM: 90 },
+        },
+        { principal: schoolAAdmin },
+      ),
+  );
+  await tenantContext.run(SCHOOL_A_ID, CORRECTION_REVIEWER_ID, () =>
+    correctionController.reviewCorrection(
+      firstCorrection.id,
+      { decision: "APPROVE" },
+      { principal: reviewer },
+    ),
+  );
+  await tenantContext.run(SCHOOL_A_ID, CORRECTION_APPROVER_ID, () =>
+    correctionController.approveCorrection(
+      firstCorrection.id,
+      { decision: "APPROVE" },
+      { principal: approver },
+    ),
+  );
+
+  const correctedEntry = await tenantContext.run(
+    SCHOOL_A_ID,
+    SCHOOL_A_ADMIN_ID,
+    (tx) =>
+      tx.resultEntry.findUniqueOrThrow({
+        where: { schoolId_id: { schoolId: SCHOOL_A_ID, id: entryId } },
+        include: { scores: true, versions: true },
+      }),
+  );
+  assert.equal(correctedEntry.version, 2);
+  assert.equal(correctedEntry.totalScore.toString(), "90");
+  assert.equal(correctedEntry.grade, "A");
+  assert.equal(correctedEntry.scores[0].score.toString(), "90");
+  assert.ok(correctedEntry.versions.some((version) => version.version === 2));
+  const firstCorrectionEvents = await tenantContext.run(
+    SCHOOL_A_ID,
+    SCHOOL_A_ADMIN_ID,
+    (tx) =>
+      tx.outboxEvent.findMany({
+        where: { aggregateId: firstCorrection.id },
+        orderBy: { createdAt: "asc" },
+      }),
+  );
+  assert.deepEqual(
+    firstCorrectionEvents.map((event) => event.eventType),
+    [
+      "result.correction.requested",
+      "result.correction.review_approved",
+      "result.correction.approved",
+    ],
+  );
+  const firstCorrectionAudits = await tenantContext.run(
+    SCHOOL_A_ID,
+    SCHOOL_A_ADMIN_ID,
+    (tx) =>
+      tx.auditLog.findMany({
+        where: {
+          action: { startsWith: "results.correction." },
+          metadata: {
+            path: ["correctionId"],
+            equals: firstCorrection.id,
+          },
+        },
+        orderBy: { createdAt: "asc" },
+      }),
+  );
+  assert.equal(firstCorrectionAudits.length, 3);
+
+  await assert.rejects(
+    tenantContext.run(SCHOOL_A_ID, SCHOOL_A_ADMIN_ID, () =>
+      correctionController.requestCorrection(
+        entryId,
+        {
+          expectedVersion: 1,
+          reason: "Attempt using an older result version",
+          scores: { EXAM: 91 },
+        },
+        { principal: schoolAAdmin },
+      ),
+    ),
+    ConflictException,
+  );
+
+  const pendingCorrection = await tenantContext.run(
+    SCHOOL_A_ID,
+    SCHOOL_A_ADMIN_ID,
+    () =>
+      correctionController.requestCorrection(
+        entryId,
+        {
+          expectedVersion: 2,
+          reason: "A second correction pending review",
+          scores: { EXAM: 92 },
+        },
+        { principal: schoolAAdmin },
+      ),
+  );
+  const schoolAQueue = await tenantContext.run(
+    SCHOOL_A_ID,
+    SCHOOL_A_ADMIN_ID,
+    () => correctionController.getCorrectionQueue(),
+  );
+  const schoolBQueue = await tenantContext.run(
+    SCHOOL_B_ID,
+    SCHOOL_B_ADMIN_ID,
+    () => correctionController.getCorrectionQueue(),
+  );
+  assert.ok(schoolAQueue.some((item) => item.id === pendingCorrection.id));
+  assert.deepEqual(schoolBQueue, []);
+
+  const competingCorrection = await tenantContext.run(
+    SCHOOL_A_ID,
+    CORRECTION_REVIEWER_ID,
+    () =>
+      correctionController.requestCorrection(
+        entryId,
+        {
+          expectedVersion: 2,
+          reason: "Submitting a concurrent correction request",
+          scores: { EXAM: 94 },
+        },
+        { principal: reviewer },
+      ),
+  );
+  await tenantContext.run(SCHOOL_A_ID, CORRECTION_APPROVER_ID, () =>
+    correctionController.reviewCorrection(
+      competingCorrection.id,
+      { decision: "APPROVE" },
+      { principal: approver },
+    ),
+  );
+  await tenantContext.run(SCHOOL_A_ID, SCHOOL_A_ADMIN_ID, () =>
+    correctionController.approveCorrection(
+      competingCorrection.id,
+      { decision: "APPROVE" },
+      { principal: schoolAAdmin },
+    ),
+  );
+  await tenantContext.run(SCHOOL_A_ID, CORRECTION_REVIEWER_ID, () =>
+    correctionController.reviewCorrection(
+      pendingCorrection.id,
+      { decision: "APPROVE" },
+      { principal: reviewer },
+    ),
+  );
+  const staleDecision = await tenantContext.run(
+    SCHOOL_A_ID,
+    CORRECTION_APPROVER_ID,
+    () =>
+      correctionController.approveCorrection(
+        pendingCorrection.id,
+        { decision: "APPROVE" },
+        { principal: approver },
+      ),
+  );
+  assert.equal(staleDecision.status, "STALE");
+  const finalEntry = await tenantContext.run(
+    SCHOOL_A_ID,
+    SCHOOL_A_ADMIN_ID,
+    (tx) =>
+      tx.resultEntry.findUniqueOrThrow({
+        where: { schoolId_id: { schoolId: SCHOOL_A_ID, id: entryId } },
+        include: { scores: true },
+      }),
+  );
+  assert.equal(finalEntry.version, 3);
+  assert.equal(finalEntry.totalScore.toString(), "94");
+  assert.equal(finalEntry.scores[0].score.toString(), "94");
 });
