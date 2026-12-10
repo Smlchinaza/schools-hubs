@@ -36,7 +36,7 @@ export class PublishedResultsController {
   ) {}
 
   @Get("students/:studentId/published")
-  @Roles("SCHOOL_ADMIN", "FORM_TEACHER")
+  @Roles("SCHOOL_ADMIN", "FORM_TEACHER", "PARENT")
   getPublishedResults(
     @Param("studentId") studentId: string,
     @Query("termId") termId: string,
@@ -50,7 +50,7 @@ export class PublishedResultsController {
   }
 
   @Get("students/:studentId/report-card")
-  @Roles("SCHOOL_ADMIN", "FORM_TEACHER")
+  @Roles("SCHOOL_ADMIN", "FORM_TEACHER", "PARENT")
   async getReportCard(
     @Param("studentId") studentId: string,
     @Query("termId") termId: string,

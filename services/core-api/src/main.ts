@@ -22,6 +22,13 @@ import { OutboxPublisher } from "./outbox/outbox.publisher";
 import { SchoolController } from "./tenant/school.controller";
 import { TenantContextService } from "./tenant/tenant-context.service";
 import { WorkflowController } from "./workflow/workflow.controller";
+import { TermiiSmsProvider } from "./notifications/sms.provider";
+import { SmsNotificationService } from "./notifications/sms.service";
+import { ParentOtpService } from "./auth/parent-otp.service";
+import { OcrReviewController } from "./results/ocr-review.controller";
+import { OcrReviewService } from "./results/ocr-review.service";
+import { BillingController } from "./billing/billing.controller";
+import { BillingService } from "./billing/billing.service";
 
 @Controller("api/v1/health")
 class HealthController {
@@ -43,6 +50,8 @@ class HealthController {
     PublishedResultsController,
     ResultCorrectionsController,
     WorkflowController,
+    OcrReviewController,
+    BillingController,
   ],
   providers: [
     PrismaService,
@@ -53,6 +62,11 @@ class HealthController {
     PublishedResultsService,
     OutboxPublisher,
     OutboxDispatcherService,
+    TermiiSmsProvider,
+    SmsNotificationService,
+    ParentOtpService,
+    OcrReviewService,
+    BillingService,
     { provide: APP_INTERCEPTOR, useClass: TenantContextInterceptor },
   ],
 })

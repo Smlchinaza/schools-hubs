@@ -45,7 +45,11 @@ export class PublishedResultsService {
     termId: string,
     principal: AuthPrincipal,
   ): Promise<PublishedStudentReport> {
-    if (principal.role !== "SCHOOL_ADMIN" && principal.role !== "FORM_TEACHER") {
+    if (
+      principal.role !== "SCHOOL_ADMIN" &&
+      principal.role !== "FORM_TEACHER" &&
+      principal.role !== "PARENT"
+    ) {
       throw new ForbiddenException("Insufficient role");
     }
     const schoolId = principal.schoolId;
@@ -101,6 +105,22 @@ export class PublishedResultsService {
         code: "STUDENT_ENROLLMENT_NOT_FOUND",
         message: "An active student enrollment for this session was not found.",
       });
+    }
+
+    if (principal.role === "PARENT") {
+      const parentLink = await db.parentLink.findFirst({
+        where: {
+          parentUserId: principal.sub,
+          studentId,
+        },
+        select: { id: true },
+      });
+      if (!parentLink) {
+        throw new NotFoundException({
+          code: "PARENT_STUDENT_LINK_NOT_FOUND",
+          message: "A verified parent/student link was not found.",
+        });
+      }
     }
 
     if (principal.role === "FORM_TEACHER") {

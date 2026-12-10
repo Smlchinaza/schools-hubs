@@ -321,6 +321,56 @@ before(async () => {
     false,
     "Tenant-isolation tests require a non-superuser database role that does not bypass RLS",
   );
+  await tenantContext.runPlatformAdmin(async (tx) => {
+    await Promise.all([
+      tx.school.upsert({
+        where: { id: SCHOOL_A_ID },
+        update: { name: "Greenfield School", state: "Lagos" },
+        create: {
+          id: SCHOOL_A_ID,
+          name: "Greenfield School",
+          state: "Lagos",
+          subscriptionStatus: "ACTIVE",
+        },
+      }),
+      tx.school.upsert({
+        where: { id: SCHOOL_B_ID },
+        update: { name: "Bluecrest School", state: "Oyo" },
+        create: {
+          id: SCHOOL_B_ID,
+          name: "Bluecrest School",
+          state: "Oyo",
+          subscriptionStatus: "ACTIVE",
+        },
+      }),
+    ]);
+    await Promise.all([
+      tx.user.upsert({
+        where: { email: "admin@greenfield.local" },
+        update: { schoolId: SCHOOL_A_ID, role: "SCHOOL_ADMIN" },
+        create: {
+          id: SCHOOL_A_ADMIN_ID,
+          schoolId: SCHOOL_A_ID,
+          email: "admin@greenfield.local",
+          name: "Greenfield Admin",
+          passwordHash: "integration-test-only",
+          role: "SCHOOL_ADMIN",
+        },
+      }),
+      tx.user.upsert({
+        where: { email: "admin@bluecrest.local" },
+        update: { schoolId: SCHOOL_B_ID, role: "SCHOOL_ADMIN" },
+        create: {
+          id: SCHOOL_B_ADMIN_ID,
+          schoolId: SCHOOL_B_ID,
+          email: "admin@bluecrest.local",
+          name: "Bluecrest Admin",
+          passwordHash: "integration-test-only",
+          role: "SCHOOL_ADMIN",
+        },
+      }),
+    ]);
+  });
   const [schoolA, schoolB] = await Promise.all([
     seedAssignmentFixture(SCHOOL_A_ID, SCHOOL_A_ADMIN_ID, "A"),
     seedAssignmentFixture(SCHOOL_B_ID, SCHOOL_B_ADMIN_ID, "B"),
@@ -447,7 +497,11 @@ test("authenticated requests see only their own school's users", async () => {
   });
   assert.deepEqual(
     schoolAUsers.map((user) => user.email),
-    ["admin@greenfield.local"],
+    [
+      "admin@greenfield.local",
+      "rls-correction-approver@example.test",
+      "rls-correction-reviewer@example.test",
+    ],
   );
   assert.ok(schoolAUsers.every((user) => user.schoolId === SCHOOL_A_ID));
 

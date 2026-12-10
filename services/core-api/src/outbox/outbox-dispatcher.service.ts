@@ -4,11 +4,13 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { TenantContextService } from "../tenant/tenant-context.service";
 import { OutboxPublisher, type OutboxMessage } from "./outbox.publisher";
+import { SmsNotificationService } from "../notifications/sms.service";
 
 const WORKER_CONTEXT_ID = "00000000-0000-4000-8000-000000000001";
 const POLL_INTERVAL_MS = 1_000;
@@ -37,6 +39,9 @@ export class OutboxDispatcherService implements OnModuleInit, OnModuleDestroy {
     private readonly tenantContext: TenantContextService,
     @Inject(OutboxPublisher)
     private readonly publisher: OutboxPublisher,
+    @Optional()
+    @Inject(SmsNotificationService)
+    private readonly smsNotifications?: SmsNotificationService,
   ) {}
 
   onModuleInit(): void {
@@ -65,6 +70,9 @@ export class OutboxDispatcherService implements OnModuleInit, OnModuleDestroy {
     let publishedCount = 0;
     for (const school of schools) {
       publishedCount += await this.dispatchSchool(school.id);
+      if (this.smsNotifications?.isEnabled) {
+        await this.smsNotifications.dispatchPending(school.id);
+      }
     }
     return publishedCount;
   }
@@ -101,6 +109,16 @@ export class OutboxDispatcherService implements OnModuleInit, OnModuleDestroy {
         );
         if (markedProcessed.count === 1) {
           publishedCount += 1;
+          if (
+            event.eventType === "results.published" &&
+            this.smsNotifications?.isEnabled
+          ) {
+            await this.smsNotifications.enqueueResultPublished(
+              schoolId,
+              event.id,
+              event.aggregateId,
+            );
+          }
         } else {
           this.logger.warn(
             `Outbox event ${event.id} was already processed by another worker.`,
